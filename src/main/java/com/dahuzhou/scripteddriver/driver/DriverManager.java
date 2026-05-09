@@ -1,17 +1,21 @@
 package com.dahuzhou.scripteddriver.driver;
 
 import com.dahuzhou.scripteddriver.world.RouteState;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
-import java.util.Iterator;
+
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class DriverManager {
-	private static final double WAYPOINT_EPSILON = 0.25;
+	private static final double WAYPOINT_EPSILON = 0.22;
 	private static final DriverManager INSTANCE = new DriverManager();
 
 	private final Map<UUID, ActiveDriver> active = new ConcurrentHashMap<>();
@@ -24,69 +28,123 @@ public final class DriverManager {
 	}
 
 	public void register() {
-		ServerTickEvents.END_WORLD_TICK.register(this::tickWorld);
+	}
+
+	public boolean isDriven(Entity entity) {
+		return entity != null && active.containsKey(entity.getUuid());
 	}
 
 	public void start(ServerWorld world, UUID entityUuid, String routeName, double speedBlocksPerSecond) {
-		active.put(entityUuid, new ActiveDriver(entityUuid, routeName, 0, speedBlocksPerSecond, world.getRegistryKey()));
+		RouteState rs = RouteState.get(world);
+		int n = rs.getPointCount(routeName);
+		int startWaypoint = n >= 2 ? 1 : 0;
+		active.put(entityUuid, new ActiveDriver(
+				entityUuid,
+				routeName,
+				world.getRegistryKey(),
+				speedBlocksPerSecond,
+				startWaypoint));
 	}
 
 	public void remove(UUID entityUuid) {
 		active.remove(entityUuid);
 	}
 
-	private void tickWorld(ServerWorld world) {
+	public void applySteering(Entity entity) {
+		if (!(entity.getWorld() instanceof ServerWorld world)) {
+			return;
+		}
+		ActiveDriver driver = active.get(entity.getUuid());
+		if (driver == null || !driver.worldKey().equals(world.getRegistryKey())) {
+			return;
+		}
 		RouteState routes = RouteState.get(world);
-		Iterator<Map.Entry<UUID, ActiveDriver>> it = active.entrySet().iterator();
-		while (it.hasNext()) {
-			Map.Entry<UUID, ActiveDriver> entry = it.next();
-			ActiveDriver driver = entry.getValue();
-			if (!driver.worldKey().equals(world.getRegistryKey())) {
-				continue;
-			}
-			Entity entity = world.getEntity(driver.entityUuid());
-			if (entity == null || !entity.isAlive()) {
-				it.remove();
-				continue;
-			}
-			java.util.List<Vec3d> points = routes.getPoints(driver.routeName());
-			if (points.isEmpty()) {
-				entity.setVelocity(Vec3d.ZERO);
-				it.remove();
-				continue;
-			}
-			int idx = driver.waypointIndex();
-			if (idx >= points.size()) {
-				if (routes.getLoop(driver.routeName())) {
-					idx = 0;
-					entry.setValue(new ActiveDriver(driver.entityUuid(), driver.routeName(), 0, driver.speedBlocksPerSecond(), driver.worldKey()));
-				} else {
-					entity.setVelocity(Vec3d.ZERO);
-					it.remove();
+		List<Vec3d> points = new ArrayList<>(routes.getPoints(driver.routeName()));
+		int n = points.size();
+		if (n == 0) {
+			entity.setVelocity(Vec3d.ZERO);
+			active.remove(entity.getUuid());
+			return;
+		}
+		boolean loop = routes.getLoop(driver.routeName());
+		double speedPerTick = driver.speedBlocksPerSecond() / 20.0;
+		Vec3d pos = entity.getPos();
+
+		while (true) {
+			int ti = driver.waypointIndex();
+			if (ti >= n) {
+				if (loop) {
+					driver.setWaypointIndex(0);
 					continue;
 				}
+				entity.setVelocity(Vec3d.ZERO);
+				active.remove(entity.getUuid());
+				return;
 			}
-			Vec3d target = points.get(idx);
-			Vec3d pos = entity.getPos();
-			Vec3d toTarget = target.subtract(pos);
-			double dist = toTarget.length();
+
+			Vec3d target = points.get(ti);
+			double dist = pos.distanceTo(target);
 			if (dist <= WAYPOINT_EPSILON) {
-				int next = idx + 1;
-				if (next >= points.size()) {
-					if (routes.getLoop(driver.routeName())) {
-						next = 0;
-					} else {
-						entity.setVelocity(Vec3d.ZERO);
-						it.remove();
-						continue;
-					}
+				int next = nextWaypointIndex(ti, n, loop);
+				if (next == ti) {
+					entity.setVelocity(Vec3d.ZERO);
+					active.remove(entity.getUuid());
+					return;
 				}
-				entry.setValue(new ActiveDriver(driver.entityUuid(), driver.routeName(), next, driver.speedBlocksPerSecond(), driver.worldKey()));
+				driver.setWaypointIndex(next);
 				continue;
 			}
-			double speedPerTick = driver.speedBlocksPerSecond() / 20.0;
-			Vec3d motion = toTarget.normalize().multiply(speedPerTick);
-			entity.setVelocity(motion);
+
+			Vec3d toTarget = target.subtract(pos);
+			applyVelocityAndYaw(entity, toTarget, speedPerTick);
+			return;
 		}
+	}
+
+	private static void applyVelocityAndYaw(Entity entity, Vec3d direction, double speedPerTick) {
+		double len = direction.length();
+		if (len < 1e-8) {
+			entity.setVelocity(Vec3d.ZERO);
+			return;
+		}
+		Vec3d motion = direction.multiply(speedPerTick / len);
+		entity.setVelocity(motion);
+		double hx = motion.x;
+		double hz = motion.z;
+		double hLen = Math.sqrt(hx * hx + hz * hz);
+		if (hLen > 1e-6) {
+			float yaw = MathHelper.wrapDegrees((float) (MathHelper.atan2(-hx, hz) * (180.0 / Math.PI)));
+			entity.setYaw(yaw);
+			entity.prevYaw = yaw;
+			if (entity instanceof LivingEntity living) {
+				float wyaw = MathHelper.wrapDegrees(yaw);
+				living.setBodyYaw(wyaw);
+				living.prevBodyYaw = wyaw;
+				living.headYaw = wyaw;
+				living.prevHeadYaw = wyaw;
+			}
+		}
+		float pitch;
+		if (entity instanceof BoatEntity) {
+			pitch = 0.0f;
+		} else {
+			pitch = (float) MathHelper.clamp(
+					Math.asin(MathHelper.clamp(motion.y / Math.max(speedPerTick, 1e-6), -1.0, 1.0)) * (180.0 / Math.PI),
+					-89.0f,
+					89.0f);
+		}
+		entity.setPitch(pitch);
+		entity.prevPitch = pitch;
+	}
+
+	private static int nextWaypointIndex(int i, int n, boolean loop) {
+		if (n == 0) {
+			return 0;
+		}
+		int j = i + 1;
+		if (j >= n) {
+			return loop ? 0 : i;
+		}
+		return j;
 	}
 }

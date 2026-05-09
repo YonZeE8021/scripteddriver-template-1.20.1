@@ -1,6 +1,7 @@
 package com.dahuzhou.scripteddriver.command;
 
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.network.RoutePreviewSender;
 import com.dahuzhou.scripteddriver.world.RouteState;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
@@ -15,10 +16,13 @@ import net.minecraft.entity.EntityType;
 import net.minecraft.registry.Registries;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
@@ -65,7 +69,10 @@ public final class ScriptedDriverCommands {
 										.then(argument("value", BoolArgumentType.bool())
 												.executes(ctx -> routeLoop(ctx.getSource(),
 														StringArgumentType.getString(ctx, "name"),
-														BoolArgumentType.getBool(ctx, "value")))))))
+														BoolArgumentType.getBool(ctx, "value"))))))
+						.then(literal("view")
+								.then(argument("name", StringArgumentType.string())
+										.executes(ctx -> routeView(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))))
 				.then(literal("speed")
 						.then(literal("set")
 								.then(argument("blocksPerSecond", DoubleArgumentType.doubleArg(0.01, 128.0))
@@ -138,6 +145,25 @@ public final class ScriptedDriverCommands {
 		return 1;
 	}
 
+	private static int routeView(ServerCommandSource source, String name) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		List<Vec3d> pts = new ArrayList<>(state.getPoints(name));
+		if (pts.isEmpty()) {
+			throw EMPTY_ROUTE.create();
+		}
+		if (source.getEntity() instanceof ServerPlayerEntity player) {
+			RoutePreviewSender.send(player, pts);
+			source.sendFeedback(() -> Text.literal("已向你的客户端发送线路 \"" + name + "\"（绿色线段预览，约 120 秒内可见）"), true);
+		} else {
+			source.sendFeedback(() -> Text.literal("线路 \"" + name + "\" 共 " + pts.size()
+					+ " 点；绿色预览仅对玩家执行者发送，请在游戏中由玩家运行该命令"), false);
+		}
+		return pts.size();
+	}
+
 	private static int speedSet(ServerCommandSource source, double blocksPerSecond) {
 		RouteState state = routes(source);
 		state.setDefaultSpeedBlocksPerSecond(blocksPerSecond);
@@ -163,8 +189,19 @@ public final class ScriptedDriverCommands {
 		if (entity == null) {
 			throw SPAWN_FAILED.create();
 		}
-		Vec3d pos = source.getPosition();
-		entity.refreshPositionAndAngles(pos.x, pos.y + 0.01, pos.z, source.getRotation().y, source.getRotation().x);
+		List<Vec3d> pathPoints = state.getPoints(routeName);
+		Vec3d p0 = pathPoints.get(0);
+		float yaw = source.getRotation().y;
+		float pitch = source.getRotation().x;
+		if (pathPoints.size() >= 2) {
+			Vec3d to = pathPoints.get(1).subtract(p0);
+			double hLen = Math.sqrt(to.x * to.x + to.z * to.z);
+			if (hLen > 1e-6) {
+				yaw = (float) (MathHelper.atan2(-to.x, to.z) * (180.0 / Math.PI));
+			}
+			pitch = 0.0f;
+		}
+		entity.refreshPositionAndAngles(p0.x, p0.y + 0.01, p0.z, yaw, pitch);
 		entity.setNoGravity(true);
 		entity.setInvulnerable(true);
 		entity.setVelocity(Vec3d.ZERO);

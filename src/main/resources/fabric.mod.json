@@ -15,6 +15,9 @@
 	"icon": "assets/scripteddriver/icon.png",
 	"environment": "*",
 	"entrypoints": {
+		"client": [
+			"com.dahuzhou.scripteddriver.client.ScriptedDriverClient"
+		],
 		"main": [
 			"com.dahuzhou.scripteddriver.ScriptedDriver"
 		],

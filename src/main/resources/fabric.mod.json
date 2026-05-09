@@ -3,7 +3,7 @@
 	"id": "scripteddriver",
 	"version": "${version}",
 	"name": "ScriptedDriver",
-	"description": "This is an example description! Tell everyone what your mod is about!",
+	"description": "命名路径点与 /scripteddriver spawn：生成无重力无敌实体并以速度向量沿路径行驶。",
 	"authors": [
 		"Me!"
 	],

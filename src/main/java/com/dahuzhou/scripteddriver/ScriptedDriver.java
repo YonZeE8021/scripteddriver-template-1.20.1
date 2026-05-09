@@ -2,7 +2,12 @@ package com.dahuzhou.scripteddriver;
 
 import com.dahuzhou.scripteddriver.command.ScriptedDriverCommands;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.server.world.ServerWorld;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +21,13 @@ public class ScriptedDriver implements ModInitializer {
 	public void onInitialize() {
 		DriverManager.get().register();
 		ScriptedDriverCommands.register();
+		ServerEntityEvents.ENTITY_LOAD.register(ScriptedDriver::onEntityLoadResyncBoat);
 		LOGGER.info("ScriptedDriver loaded");
+	}
+
+	private static void onEntityLoadResyncBoat(Entity entity, ServerWorld world) {
+		if (entity instanceof BoatEntity && DriverManager.get().isDriven(entity)) {
+			BoatDriverSyncSender.broadcast(world, entity.getUuid(), true);
+		}
 	}
 }

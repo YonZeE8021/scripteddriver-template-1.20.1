@@ -197,9 +197,11 @@ public final class ScriptedDriverCommands {
 			Vec3d to = pathPoints.get(1).subtract(p0);
 			double hLen = Math.sqrt(to.x * to.x + to.z * to.z);
 			if (hLen > 1e-6) {
-				yaw = (float) (MathHelper.atan2(-to.x, to.z) * (180.0 / Math.PI));
+				yaw = MathHelper.wrapDegrees((float) (MathHelper.atan2(-to.x, to.z) * (180.0 / Math.PI)));
 			}
 			pitch = 0.0f;
+		} else {
+			yaw = MathHelper.wrapDegrees(yaw);
 		}
 		entity.refreshPositionAndAngles(p0.x, p0.y + 0.01, p0.z, yaw, pitch);
 		entity.setNoGravity(true);
@@ -210,6 +212,8 @@ public final class ScriptedDriverCommands {
 		}
 		double speed = state.getDefaultSpeedBlocksPerSecond();
 		DriverManager.get().start(world, entity.getUuid(), routeName, speed);
+		// 立即对齐速度与 boatYaw，避免首帧到首次 END_WORLD_TICK 之间朝向与插值目标不一致（船尤其明显）
+		DriverManager.get().applySteering(entity);
 		source.sendFeedback(() -> Text.literal("已生成 " + entityId + " 并沿线路 \"" + routeName + "\" 行驶（速度 "
 				+ speed + " 方块/秒）"), true);
 		return 1;

@@ -1,6 +1,9 @@
 package com.dahuzhou.scripteddriver.driver;
 
+import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
+import com.dahuzhou.scripteddriver.mixin.BoatEntityAccessor;
 import com.dahuzhou.scripteddriver.world.RouteState;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
@@ -28,6 +31,24 @@ public final class DriverManager {
 	}
 
 	public void register() {
+		ServerTickEvents.END_WORLD_TICK.register(this::applySteeringToBoatsAfterEntities);
+	}
+
+	/**
+	 * Boats let passengers / vanilla logic overwrite velocity and yaw during {@link BoatEntity#tick}.
+	 * Applying scripted motion after all entities in the world have ticked keeps movement and heading stable,
+	 * including when a player is riding.
+	 */
+	private void applySteeringToBoatsAfterEntities(ServerWorld world) {
+		for (ActiveDriver driver : active.values()) {
+			if (!driver.worldKey().equals(world.getRegistryKey())) {
+				continue;
+			}
+			Entity entity = world.getEntity(driver.entityUuid());
+			if (entity instanceof BoatEntity boat && boat.isAlive()) {
+				applySteering(boat);
+			}
+		}
 	}
 
 	public boolean isDriven(Entity entity) {
@@ -44,10 +65,17 @@ public final class DriverManager {
 				world.getRegistryKey(),
 				speedBlocksPerSecond,
 				startWaypoint));
+		BoatDriverSyncSender.broadcast(world, entityUuid, true);
 	}
 
-	public void remove(UUID entityUuid) {
-		active.remove(entityUuid);
+	public void remove(ServerWorld world, UUID entityUuid) {
+		endDriving(world, entityUuid);
+	}
+
+	private void endDriving(ServerWorld world, UUID uuid) {
+		if (active.remove(uuid) != null) {
+			BoatDriverSyncSender.broadcast(world, uuid, false);
+		}
 	}
 
 	public void applySteering(Entity entity) {
@@ -63,7 +91,7 @@ public final class DriverManager {
 		int n = points.size();
 		if (n == 0) {
 			entity.setVelocity(Vec3d.ZERO);
-			active.remove(entity.getUuid());
+			endDriving(world, entity.getUuid());
 			return;
 		}
 		boolean loop = routes.getLoop(driver.routeName());
@@ -78,7 +106,7 @@ public final class DriverManager {
 					continue;
 				}
 				entity.setVelocity(Vec3d.ZERO);
-				active.remove(entity.getUuid());
+				endDriving(world, entity.getUuid());
 				return;
 			}
 
@@ -88,7 +116,7 @@ public final class DriverManager {
 				int next = nextWaypointIndex(ti, n, loop);
 				if (next == ti) {
 					entity.setVelocity(Vec3d.ZERO);
-					active.remove(entity.getUuid());
+					endDriving(world, entity.getUuid());
 					return;
 				}
 				driver.setWaypointIndex(next);
@@ -135,6 +163,11 @@ public final class DriverManager {
 		}
 		entity.setPitch(pitch);
 		entity.prevPitch = pitch;
+		if (entity instanceof BoatEntity boat) {
+			BoatEntityAccessor access = (BoatEntityAccessor) (Object) boat;
+			access.scripteddriver_setBoatYaw(entity.getYaw());
+			access.scripteddriver_setBoatPitch(entity.getPitch());
+		}
 	}
 
 	private static int nextWaypointIndex(int i, int n, boolean loop) {

@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.command.argument.IdentifierArgumentType;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
@@ -224,6 +225,13 @@ public final class ScriptedDriverCommands {
 		entity.setVelocity(Vec3d.ZERO);
 		if (!world.spawnEntity(entity)) {
 			throw SPAWN_FAILED.create();
+		}
+		// 不用 setAiDisabled：会使 canMoveVoluntarily 为 false，原版 tickMovement 会削弱/打乱脚本速度。
+		// 清空行为树与寻路即可去掉乱走、乱转头，且不影响 Velocity / travel。
+		if (entity instanceof MobEntity mob) {
+			mob.clearGoalsAndTasks();
+			mob.setTarget(null);
+			mob.getNavigation().stop();
 		}
 		double speed = state.getDefaultSpeedBlocksPerSecond();
 		DriverManager.get().start(world, entity, routeName, speed);

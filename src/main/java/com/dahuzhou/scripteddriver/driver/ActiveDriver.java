@@ -9,16 +9,22 @@ public final class ActiveDriver {
 	private final UUID entityUuid;
 	private final String routeName;
 	private final RegistryKey<World> worldKey;
+	private final float stepHeightBeforeDrive;
 	private double speedBlocksPerSecond;
 	private int waypointIndex;
 
 	public ActiveDriver(UUID entityUuid, String routeName, RegistryKey<World> worldKey,
-			double speedBlocksPerSecond, int waypointIndex) {
+			double speedBlocksPerSecond, int waypointIndex, float stepHeightBeforeDrive) {
 		this.entityUuid = entityUuid;
 		this.routeName = routeName;
 		this.worldKey = worldKey;
 		this.speedBlocksPerSecond = speedBlocksPerSecond;
 		this.waypointIndex = waypointIndex;
+		this.stepHeightBeforeDrive = stepHeightBeforeDrive;
+	}
+
+	public float stepHeightBeforeDrive() {
+		return stepHeightBeforeDrive;
 	}
 
 	public UUID entityUuid() {

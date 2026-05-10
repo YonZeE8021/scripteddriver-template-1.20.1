@@ -21,6 +21,7 @@ public class RouteState extends PersistentState {
 
 	private final Map<String, List<Vec3d>> routes = new HashMap<>();
 	private final Map<String, Boolean> routeLoops = new HashMap<>();
+	private final Map<String, Boolean> routeNoGravity = new HashMap<>();
 	private double defaultSpeedBlocksPerSecond = 4.0;
 
 	public RouteState() {
@@ -57,6 +58,9 @@ public class RouteState extends PersistentState {
 			if (routeTag.contains("loop")) {
 				state.routeLoops.put(name, routeTag.getBoolean("loop"));
 			}
+			if (routeTag.contains("noGravity")) {
+				state.routeNoGravity.put(name, routeTag.getBoolean("noGravity"));
+			}
 		}
 		return state;
 	}
@@ -78,6 +82,7 @@ public class RouteState extends PersistentState {
 			}
 			routeTag.put("points", pointsList);
 			routeTag.putBoolean("loop", routeLoops.getOrDefault(name, false));
+			routeTag.putBoolean("noGravity", routeNoGravity.getOrDefault(name, false));
 			routesTag.put(name, routeTag);
 		}
 		nbt.put("routes", routesTag);
@@ -118,6 +123,7 @@ public class RouteState extends PersistentState {
 	public void deleteRoute(String routeName) {
 		boolean changed = routes.remove(routeName) != null;
 		changed |= routeLoops.remove(routeName) != null;
+		changed |= routeNoGravity.remove(routeName) != null;
 		if (changed) {
 			markDirty();
 		}
@@ -131,6 +137,17 @@ public class RouteState extends PersistentState {
 
 	public boolean getLoop(String routeName) {
 		return routeLoops.getOrDefault(routeName, false);
+	}
+
+	/** When false (default), entities use gravity and only horizontal steering; when true, full 3D motion and {@code setNoGravity(true)} on spawn. */
+	public void setNoGravity(String routeName, boolean noGravity) {
+		routes.computeIfAbsent(routeName, k -> new ArrayList<>());
+		routeNoGravity.put(routeName, noGravity);
+		markDirty();
+	}
+
+	public boolean getNoGravity(String routeName) {
+		return routeNoGravity.getOrDefault(routeName, false);
 	}
 
 	public Set<String> listRouteNames() {

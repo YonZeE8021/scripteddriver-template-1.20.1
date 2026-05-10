@@ -70,6 +70,12 @@ public final class ScriptedDriverCommands {
 												.executes(ctx -> routeLoop(ctx.getSource(),
 														StringArgumentType.getString(ctx, "name"),
 														BoolArgumentType.getBool(ctx, "value"))))))
+						.then(literal("nogravity")
+								.then(argument("name", StringArgumentType.string())
+										.then(argument("value", BoolArgumentType.bool())
+												.executes(ctx -> routeNoGravity(ctx.getSource(),
+														StringArgumentType.getString(ctx, "name"),
+														BoolArgumentType.getBool(ctx, "value"))))))
 						.then(literal("view")
 								.then(argument("name", StringArgumentType.string())
 										.executes(ctx -> routeView(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))))
@@ -132,7 +138,8 @@ public final class ScriptedDriverCommands {
 		source.sendFeedback(() -> Text.literal("线路列表 (" + names.size() + "):"), false);
 		for (String n : names) {
 			String line = " - " + n + " (" + state.getPointCount(n) + " 点)"
-					+ (state.getLoop(n) ? " [循环]" : "");
+					+ (state.getLoop(n) ? " [循环]" : "")
+					+ (state.getNoGravity(n) ? " [无重力]" : "");
 			source.sendFeedback(() -> Text.literal(line), false);
 		}
 		return names.size();
@@ -142,6 +149,14 @@ public final class ScriptedDriverCommands {
 		RouteState state = routes(source);
 		state.setLoop(name, loop);
 		source.sendFeedback(() -> Text.literal("线路 \"" + name + "\" 循环：" + loop), true);
+		return 1;
+	}
+
+	private static int routeNoGravity(ServerCommandSource source, String name, boolean noGravity) {
+		RouteState state = routes(source);
+		state.setNoGravity(name, noGravity);
+		source.sendFeedback(() -> Text.literal("线路 \"" + name + "\" 无重力模式：" + noGravity
+				+ "（false 时受重力、仅水平转向，可跨上一格方块）"), true);
 		return 1;
 	}
 
@@ -204,14 +219,14 @@ public final class ScriptedDriverCommands {
 			yaw = MathHelper.wrapDegrees(yaw);
 		}
 		entity.refreshPositionAndAngles(p0.x, p0.y + 0.01, p0.z, yaw, pitch);
-		entity.setNoGravity(true);
+		entity.setNoGravity(state.getNoGravity(routeName));
 		entity.setInvulnerable(true);
 		entity.setVelocity(Vec3d.ZERO);
 		if (!world.spawnEntity(entity)) {
 			throw SPAWN_FAILED.create();
 		}
 		double speed = state.getDefaultSpeedBlocksPerSecond();
-		DriverManager.get().start(world, entity.getUuid(), routeName, speed);
+		DriverManager.get().start(world, entity, routeName, speed);
 		// 立即对齐速度与 boatYaw，避免首帧到首次 END_WORLD_TICK 之间朝向与插值目标不一致（船尤其明显）
 		DriverManager.get().applySteering(entity);
 		source.sendFeedback(() -> Text.literal("已生成 " + entityId + " 并沿线路 \"" + routeName + "\" 行驶（速度 "

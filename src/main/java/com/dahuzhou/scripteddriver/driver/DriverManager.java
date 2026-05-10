@@ -1,7 +1,8 @@
 package com.dahuzhou.scripteddriver.driver;
 
-import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
 import com.dahuzhou.scripteddriver.mixin.BoatEntityAccessor;
+import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
+import com.dahuzhou.scripteddriver.path.SmoothRoutePath;
 import com.dahuzhou.scripteddriver.world.RouteState;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.entity.Entity;
@@ -18,14 +19,24 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class DriverManager {
-	private static final double WAYPOINT_EPSILON = 0.22;
-	/** With gravity, require both horizontal closeness and roughly same height (after stepping). */
-	private static final double WAYPOINT_VERTICAL_EPSILON = 1.25;
+	/** 沿弧长的最小前瞻距离（方块），略随速度增加。 */
+	private static final double PATH_LOOKAHEAD_MIN_BLOCKS = 1.85;
+	private static final double PATH_LOOKAHEAD_SPEED_SCALE = 0.38;
+	/** 非闭合路径终点附近判定弧长（方块）。 */
+	private static final double PATH_END_EPS = 0.22;
+	/** 闭合路径过接缝：旧进度接近全长且投影回到起点附近时，将进度接到新一圈。 */
+	private static final double LOOP_SEAM_ARC_BLOCKS = 1.85;
+	/** 船每 tick 最大偏航角（度），近似 /tp facing 的连续版，避免船体猛甩。 */
+	private static final float BOAT_MAX_YAW_DELTA_PER_TICK = 7.0f;
 	/** While scripted, allow stepping up full blocks (similar to horses). */
 	private static final float SCRIPTED_STEP_HEIGHT = 1.0f;
 	private static final DriverManager INSTANCE = new DriverManager();
 
 	private final Map<UUID, ActiveDriver> active = new ConcurrentHashMap<>();
+	private final Map<String, CachedSmoothPath> smoothPathCache = new ConcurrentHashMap<>();
+
+	private record CachedSmoothPath(int fingerprint, boolean loop, SmoothRoutePath path) {
+	}
 
 	private DriverManager() {
 	}
@@ -60,9 +71,6 @@ public final class DriverManager {
 	}
 
 	public void start(ServerWorld world, Entity entity, String routeName, double speedBlocksPerSecond) {
-		RouteState rs = RouteState.get(world);
-		int n = rs.getPointCount(routeName);
-		int startWaypoint = n >= 2 ? 1 : 0;
 		float prevStep = entity.getStepHeight();
 		entity.setStepHeight(SCRIPTED_STEP_HEIGHT);
 		active.put(entity.getUuid(), new ActiveDriver(
@@ -70,7 +78,7 @@ public final class DriverManager {
 				routeName,
 				world.getRegistryKey(),
 				speedBlocksPerSecond,
-				startWaypoint,
+				0.0,
 				prevStep));
 		BoatDriverSyncSender.broadcast(world, entity.getUuid(), true);
 	}
@@ -90,6 +98,18 @@ public final class DriverManager {
 		}
 	}
 
+	private static SmoothRoutePath smoothPathFor(String routeName, List<Vec3d> points, boolean loop,
+			Map<String, CachedSmoothPath> cache) {
+		int fp = SmoothRoutePath.fingerprint(points, loop);
+		CachedSmoothPath cur = cache.get(routeName);
+		if (cur != null && cur.fingerprint == fp && cur.loop == loop) {
+			return cur.path();
+		}
+		SmoothRoutePath built = SmoothRoutePath.build(points, loop);
+		cache.put(routeName, new CachedSmoothPath(fp, loop, built));
+		return built;
+	}
+
 	public void applySteering(Entity entity) {
 		if (!(entity.getWorld() instanceof ServerWorld world)) {
 			return;
@@ -100,8 +120,7 @@ public final class DriverManager {
 		}
 		RouteState routes = RouteState.get(world);
 		List<Vec3d> points = new ArrayList<>(routes.getPoints(driver.routeName()));
-		int n = points.size();
-		if (n == 0) {
+		if (points.isEmpty()) {
 			entity.setVelocity(Vec3d.ZERO);
 			endDriving(world, entity.getUuid());
 			return;
@@ -111,62 +130,69 @@ public final class DriverManager {
 		double speedPerTick = driver.speedBlocksPerSecond() / 20.0;
 		Vec3d pos = entity.getPos();
 
-		while (true) {
-			int ti = driver.waypointIndex();
-			if (ti >= n) {
-				if (loop) {
-					driver.setWaypointIndex(0);
-					continue;
-				}
-				entity.setVelocity(Vec3d.ZERO);
-				endDriving(world, entity.getUuid());
-				return;
-			}
-
-			Vec3d target = points.get(ti);
-			boolean reached;
-			if (noGravityRoute) {
-				reached = pos.distanceTo(target) <= WAYPOINT_EPSILON;
-			} else {
-				double dx = target.x - pos.x;
-				double dz = target.z - pos.z;
-				double hDist = Math.sqrt(dx * dx + dz * dz);
-				double vDist = Math.abs(target.y - pos.y);
-				reached = hDist <= WAYPOINT_EPSILON && vDist <= WAYPOINT_VERTICAL_EPSILON;
-			}
-			if (reached) {
-				int next = nextWaypointIndex(ti, n, loop);
-				if (next == ti) {
-					entity.setVelocity(Vec3d.ZERO);
-					endDriving(world, entity.getUuid());
-					return;
-				}
-				driver.setWaypointIndex(next);
-				continue;
-			}
-
-			Vec3d toTarget = target.subtract(pos);
-			applyVelocityAndYaw(entity, toTarget, speedPerTick, noGravityRoute);
+		SmoothRoutePath path = smoothPathFor(driver.routeName(), points, loop, smoothPathCache);
+		if (path.isEmpty()) {
+			entity.setVelocity(Vec3d.ZERO);
+			endDriving(world, entity.getUuid());
 			return;
 		}
+
+		double totalLen = path.totalLength();
+		double sProj = path.closestS(pos, driver.pathArcLength());
+		double pathS = advanceMonotonicPathS(driver.pathArcLength(), sProj, path);
+		driver.setPathArcLength(pathS);
+
+		if (!loop && pathS >= totalLen - PATH_END_EPS) {
+			entity.setVelocity(Vec3d.ZERO);
+			endDriving(world, entity.getUuid());
+			return;
+		}
+
+		double lookAlong = PATH_LOOKAHEAD_MIN_BLOCKS + speedPerTick * 20.0 * PATH_LOOKAHEAD_SPEED_SCALE;
+		double sLook = loop ? path.normalizeArcLength(pathS + lookAlong) : Math.min(pathS + lookAlong, totalLen);
+		Vec3d lookPos = path.positionAtS(sLook);
+		Vec3d toLook = lookPos.subtract(pos);
+		applyVelocityAndYaw(entity, toLook, speedPerTick, noGravityRoute, lookPos, path, pathS);
 	}
 
-	private static void applyVelocityAndYaw(Entity entity, Vec3d direction, double speedPerTick, boolean noGravityRoute) {
+	private static double advanceMonotonicPathS(double pathS, double sProj, SmoothRoutePath path) {
+		if (!path.loop()) {
+			return Math.max(pathS, sProj);
+		}
+		double L = path.totalLength();
+		if (L < 1e-6) {
+			return 0.0;
+		}
+		if (pathS > L - LOOP_SEAM_ARC_BLOCKS && sProj < LOOP_SEAM_ARC_BLOCKS) {
+			return sProj;
+		}
+		double next = Math.max(pathS, sProj);
+		return path.normalizeArcLength(next);
+	}
+
+	private static void applyVelocityAndYaw(Entity entity, Vec3d toLook, double speedPerTick, boolean noGravityRoute,
+			Vec3d lookAtWorld, SmoothRoutePath path, double pathS) {
 		Vec3d motion;
 		if (noGravityRoute) {
-			double len = direction.length();
+			double len = toLook.length();
 			if (len < 1e-8) {
 				entity.setVelocity(Vec3d.ZERO);
 				return;
 			}
-			motion = direction.multiply(speedPerTick / len);
+			motion = toLook.multiply(speedPerTick / len);
 			entity.setVelocity(motion);
 		} else {
-			Vec3d horiz = new Vec3d(direction.x, 0.0, direction.z);
+			Vec3d horiz = new Vec3d(toLook.x, 0.0, toLook.z);
 			double hLen = horiz.length();
+			if (hLen < 1e-8) {
+				Vec3d tan = path.horizontalTangentAtS(path.normalizeArcLength(pathS));
+				horiz = new Vec3d(tan.x, 0.0, tan.z);
+				hLen = horiz.length();
+			}
 			if (hLen < 1e-8) {
 				Vec3d v = entity.getVelocity();
 				entity.setVelocity(0.0, v.y, 0.0);
+				applyFacingFromLookTarget(entity, lookAtWorld, motionFallbackHorizontal(entity), noGravityRoute);
 				return;
 			}
 			Vec3d hMotion = horiz.multiply(speedPerTick / hLen);
@@ -174,27 +200,50 @@ public final class DriverManager {
 			motion = new Vec3d(hMotion.x, v.y, hMotion.z);
 			entity.setVelocity(motion);
 		}
-		double hx = motion.x;
-		double hz = motion.z;
-		double planarLen = Math.sqrt(hx * hx + hz * hz);
-		if (planarLen > 1e-6) {
-			float yaw = MathHelper.wrapDegrees((float) (MathHelper.atan2(-hx, hz) * (180.0 / Math.PI)));
-			entity.setYaw(yaw);
-			entity.prevYaw = yaw;
-			if (entity instanceof LivingEntity living) {
-				float wyaw = MathHelper.wrapDegrees(yaw);
-				living.setBodyYaw(wyaw);
-				living.prevBodyYaw = wyaw;
-				living.headYaw = wyaw;
-				living.prevHeadYaw = wyaw;
+		applyFacingFromLookTarget(entity, lookAtWorld, motion, noGravityRoute);
+	}
+
+	private static Vec3d motionFallbackHorizontal(Entity entity) {
+		Vec3d m = entity.getVelocity();
+		return new Vec3d(m.x, 0.0, m.z);
+	}
+
+	private static void applyFacingFromLookTarget(Entity entity, Vec3d lookAtWorld, Vec3d motion,
+			boolean noGravityRoute) {
+		double lx = lookAtWorld.x - entity.getX();
+		double lz = lookAtWorld.z - entity.getZ();
+		double hLookLen = Math.sqrt(lx * lx + lz * lz);
+		float targetYaw = entity.getYaw();
+		if (hLookLen > 1e-6) {
+			targetYaw = MathHelper.wrapDegrees((float) (MathHelper.atan2(-lx, lz) * (180.0 / Math.PI)));
+		} else {
+			double hx = motion.x;
+			double hz = motion.z;
+			double planarLen = Math.sqrt(hx * hx + hz * hz);
+			if (planarLen > 1e-6) {
+				targetYaw = MathHelper.wrapDegrees((float) (MathHelper.atan2(-hx, hz) * (180.0 / Math.PI)));
 			}
 		}
+		if (entity instanceof BoatEntity boat) {
+			applySmoothedBoatFacing(boat, targetYaw);
+			return;
+		}
+		entity.setYaw(targetYaw);
+		entity.prevYaw = targetYaw;
+		if (entity instanceof LivingEntity living) {
+			float wyaw = MathHelper.wrapDegrees(targetYaw);
+			living.setBodyYaw(wyaw);
+			living.prevBodyYaw = wyaw;
+			living.headYaw = wyaw;
+			living.prevHeadYaw = wyaw;
+		}
 		float pitch;
-		if (entity instanceof BoatEntity) {
-			pitch = 0.0f;
-		} else if (noGravityRoute) {
+		if (noGravityRoute) {
+			double planarSpeed = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
+			double climb = Math.abs(motion.y);
+			double mag = Math.sqrt(planarSpeed * planarSpeed + climb * climb);
 			pitch = (float) MathHelper.clamp(
-					Math.asin(MathHelper.clamp(motion.y / Math.max(speedPerTick, 1e-6), -1.0, 1.0)) * (180.0 / Math.PI),
+					Math.asin(MathHelper.clamp(motion.y / Math.max(mag, 1e-6), -1.0, 1.0)) * (180.0 / Math.PI),
 					-89.0f,
 					89.0f);
 		} else {
@@ -202,21 +251,19 @@ public final class DriverManager {
 		}
 		entity.setPitch(pitch);
 		entity.prevPitch = pitch;
-		if (entity instanceof BoatEntity boat) {
-			BoatEntityAccessor access = (BoatEntityAccessor) (Object) boat;
-			access.scripteddriver_setBoatYaw(entity.getYaw());
-			access.scripteddriver_setBoatPitch(entity.getPitch());
-		}
 	}
 
-	private static int nextWaypointIndex(int i, int n, boolean loop) {
-		if (n == 0) {
-			return 0;
-		}
-		int j = i + 1;
-		if (j >= n) {
-			return loop ? 0 : i;
-		}
-		return j;
+	private static void applySmoothedBoatFacing(BoatEntity boat, float targetYawDeg) {
+		float current = boat.getYaw();
+		float delta = MathHelper.wrapDegrees(targetYawDeg - current);
+		float step = MathHelper.clamp(delta, -BOAT_MAX_YAW_DELTA_PER_TICK, BOAT_MAX_YAW_DELTA_PER_TICK);
+		float newYaw = MathHelper.wrapDegrees(current + step);
+		boat.setYaw(newYaw);
+		boat.prevYaw = newYaw;
+		BoatEntityAccessor access = (BoatEntityAccessor) (Object) boat;
+		access.scripteddriver_setBoatYaw(newYaw);
+		access.scripteddriver_setBoatPitch(0.0f);
+		boat.setPitch(0.0f);
+		boat.prevPitch = 0.0f;
 	}
 }

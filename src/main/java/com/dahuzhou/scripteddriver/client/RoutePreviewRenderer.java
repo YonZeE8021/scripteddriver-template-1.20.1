@@ -1,5 +1,6 @@
 package com.dahuzhou.scripteddriver.client;
 
+import com.dahuzhou.scripteddriver.path.SmoothRoutePath;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.render.RenderLayer;
@@ -83,23 +84,16 @@ public final class RoutePreviewRenderer {
 			emitNodeDot(lines, entry, matrix, p.x, y, p.z, r, g, b);
 		}
 		if (pts.size() >= 2) {
-			for (int i = 0; i < pts.size() - 1; i++) {
-				Vec3d p0 = pts.get(i);
-				Vec3d p1 = pts.get(i + 1);
-				float x1 = (float) p0.x;
-				float y1 = (float) (p0.y + 0.06);
-				float z1 = (float) p0.z;
-				float x2 = (float) p1.x;
-				float y2 = (float) (p1.y + 0.06);
-				float z2 = (float) p1.z;
-				emitLine(lines, entry, matrix, x1, y1, z1, x2, y2, z2, LINE_R, LINE_G, LINE_B, ALPHA);
-			}
-			if (RoutePreviewState.isPreviewLoopClosed()) {
-				Vec3d p0 = pts.get(pts.size() - 1);
-				Vec3d p1 = pts.get(0);
+			SmoothRoutePath smooth = SmoothRoutePath.build(pts, RoutePreviewState.isPreviewLoopClosed());
+			List<Vec3d> spine = smooth.isEmpty() ? pts : smooth.samplesView();
+			int nSpine = spine.size();
+			for (int i = 0; i < nSpine - 1; i++) {
+				Vec3d p0 = spine.get(i);
+				Vec3d p1 = spine.get(i + 1);
+				float yOff = 0.06f;
 				emitLine(lines, entry, matrix,
-						(float) p0.x, (float) (p0.y + 0.06), (float) p0.z,
-						(float) p1.x, (float) (p1.y + 0.06), (float) p1.z,
+						(float) p0.x, (float) (p0.y + yOff), (float) p0.z,
+						(float) p1.x, (float) (p1.y + yOff), (float) p1.z,
 						LINE_R, LINE_G, LINE_B, ALPHA);
 			}
 		}

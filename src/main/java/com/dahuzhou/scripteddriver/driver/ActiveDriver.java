@@ -11,15 +11,16 @@ public final class ActiveDriver {
 	private final RegistryKey<World> worldKey;
 	private final float stepHeightBeforeDrive;
 	private double speedBlocksPerSecond;
-	private int waypointIndex;
+	/** 沿平滑路径的弧长进度（米），用于投影与前瞻。 */
+	private double pathArcLength;
 
 	public ActiveDriver(UUID entityUuid, String routeName, RegistryKey<World> worldKey,
-			double speedBlocksPerSecond, int waypointIndex, float stepHeightBeforeDrive) {
+			double speedBlocksPerSecond, double pathArcLength, float stepHeightBeforeDrive) {
 		this.entityUuid = entityUuid;
 		this.routeName = routeName;
 		this.worldKey = worldKey;
 		this.speedBlocksPerSecond = speedBlocksPerSecond;
-		this.waypointIndex = waypointIndex;
+		this.pathArcLength = pathArcLength;
 		this.stepHeightBeforeDrive = stepHeightBeforeDrive;
 	}
 
@@ -47,11 +48,11 @@ public final class ActiveDriver {
 		this.speedBlocksPerSecond = speedBlocksPerSecond;
 	}
 
-	public int waypointIndex() {
-		return waypointIndex;
+	public double pathArcLength() {
+		return pathArcLength;
 	}
 
-	public void setWaypointIndex(int waypointIndex) {
-		this.waypointIndex = waypointIndex;
+	public void setPathArcLength(double pathArcLength) {
+		this.pathArcLength = pathArcLength;
 	}
 }

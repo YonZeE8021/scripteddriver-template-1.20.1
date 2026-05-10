@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 public class RouteState extends PersistentState {
@@ -157,5 +158,136 @@ public class RouteState extends PersistentState {
 	public int getPointCount(String routeName) {
 		List<Vec3d> pts = routes.get(routeName);
 		return pts == null ? 0 : pts.size();
+	}
+
+	/**
+	 * Closest waypoint in Euclidean distance to {@code pos}.
+	 *
+	 * @return empty if route missing or has no points; otherwise 1-based index, that point, and distance in blocks
+	 */
+	public Optional<NearestWaypointResult> findNearestWaypoint(String routeName, Vec3d pos) {
+		List<Vec3d> pts = routes.get(routeName);
+		if (pts == null || pts.isEmpty()) {
+			return Optional.empty();
+		}
+		int bestI = 0;
+		double bestD2 = pts.get(0).squaredDistanceTo(pos);
+		for (int i = 1; i < pts.size(); i++) {
+			double d2 = pts.get(i).squaredDistanceTo(pos);
+			if (d2 < bestD2) {
+				bestD2 = d2;
+				bestI = i;
+			}
+		}
+		Vec3d p = pts.get(bestI);
+		return Optional.of(new NearestWaypointResult(bestI + 1, p, Math.sqrt(bestD2)));
+	}
+
+	public record NearestWaypointResult(int index1Based, Vec3d point, double distanceBlocks) {
+	}
+
+	public void removeLastPoint(String routeName) {
+		List<Vec3d> pts = routes.get(routeName);
+		if (pts == null || pts.isEmpty()) {
+			return;
+		}
+		pts.remove(pts.size() - 1);
+		markDirty();
+	}
+
+	/** @param index1Based 1..n */
+	public void removePointAt1Based(String routeName, int index1Based) {
+		List<Vec3d> pts = routes.get(routeName);
+		if (pts == null) {
+			return;
+		}
+		int i = index1Based - 1;
+		if (i < 0 || i >= pts.size()) {
+			return;
+		}
+		pts.remove(i);
+		markDirty();
+	}
+
+	/**
+	 * Insert {@code point} so it becomes the {@code index1Based}-th waypoint (1..n+1).
+	 */
+	public void insertPointAt1Based(String routeName, int index1Based, Vec3d point) {
+		List<Vec3d> pts = routes.computeIfAbsent(routeName, k -> new ArrayList<>());
+		int n = pts.size();
+		if (index1Based < 1 || index1Based > n + 1) {
+			return;
+		}
+		pts.add(index1Based - 1, point);
+		markDirty();
+	}
+
+	/** @param index1Based 1..n */
+	public void setPointAt1Based(String routeName, int index1Based, Vec3d point) {
+		List<Vec3d> pts = routes.get(routeName);
+		if (pts == null) {
+			return;
+		}
+		int i = index1Based - 1;
+		if (i < 0 || i >= pts.size()) {
+			return;
+		}
+		pts.set(i, point);
+		markDirty();
+	}
+
+	/** Overwrites {@code toRoute}: points, loop, and no-gravity copied from {@code fromRoute}. */
+	public void copyRoute(String fromRoute, String toRoute) {
+		List<Vec3d> src = routes.get(fromRoute);
+		if (src == null) {
+			return;
+		}
+		routes.put(toRoute, new ArrayList<>(src));
+		routeLoops.put(toRoute, routeLoops.getOrDefault(fromRoute, false));
+		routeNoGravity.put(toRoute, routeNoGravity.getOrDefault(fromRoute, false));
+		markDirty();
+	}
+
+	/**
+	 * Renames a route. Caller must ensure {@code newName} does not already exist and {@code oldName} exists.
+	 */
+	public void renameRoute(String oldName, String newName) {
+		List<Vec3d> pts = routes.remove(oldName);
+		if (pts == null) {
+			return;
+		}
+		routes.put(newName, pts);
+		if (routeLoops.containsKey(oldName)) {
+			routeLoops.put(newName, routeLoops.remove(oldName));
+		} else {
+			routeLoops.remove(newName);
+		}
+		if (routeNoGravity.containsKey(oldName)) {
+			routeNoGravity.put(newName, routeNoGravity.remove(oldName));
+		} else {
+			routeNoGravity.remove(newName);
+		}
+		markDirty();
+	}
+
+	public void reversePoints(String routeName) {
+		List<Vec3d> pts = routes.get(routeName);
+		if (pts == null || pts.isEmpty()) {
+			return;
+		}
+		Collections.reverse(pts);
+		markDirty();
+	}
+
+	/** Whether {@code index1Based} is valid for delete/move on this route (1..n). */
+	public boolean isValidPointIndex1Based(String routeName, int index1Based) {
+		int n = getPointCount(routeName);
+		return index1Based >= 1 && index1Based <= n;
+	}
+
+	/** Valid insert index: 1..n+1 (n = current size). */
+	public boolean isValidInsertIndex1Based(String routeName, int index1Based) {
+		int n = getPointCount(routeName);
+		return index1Based >= 1 && index1Based <= n + 1;
 	}
 }

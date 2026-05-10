@@ -12,13 +12,20 @@ public final class RoutePreviewSender {
 	private RoutePreviewSender() {
 	}
 
-	public static void send(ServerPlayerEntity player, List<Vec3d> points) {
+	/**
+	 * @param loopWhenActive when {@code active}, whether the route is closed (last→first segment in preview)
+	 */
+	public static void sendPreview(ServerPlayerEntity player, boolean active, List<Vec3d> points, boolean loopWhenActive) {
 		PacketByteBuf buf = PacketByteBufs.create();
-		buf.writeVarInt(points.size());
-		for (Vec3d p : points) {
-			buf.writeDouble(p.x);
-			buf.writeDouble(p.y);
-			buf.writeDouble(p.z);
+		buf.writeBoolean(active);
+		if (active) {
+			buf.writeBoolean(loopWhenActive);
+			buf.writeVarInt(points.size());
+			for (Vec3d p : points) {
+				buf.writeDouble(p.x);
+				buf.writeDouble(p.y);
+				buf.writeDouble(p.z);
+			}
 		}
 		ServerPlayNetworking.send(player, RoutePreviewPackets.ROUTE_PREVIEW_S2C, buf);
 	}

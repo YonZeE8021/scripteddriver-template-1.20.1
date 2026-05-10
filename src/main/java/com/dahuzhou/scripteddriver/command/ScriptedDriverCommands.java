@@ -1,11 +1,13 @@
 package com.dahuzhou.scripteddriver.command;
 
 import com.dahuzhou.scripteddriver.driver.DriverManager;
-import com.dahuzhou.scripteddriver.network.RoutePreviewSender;
+import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
 import com.dahuzhou.scripteddriver.world.RouteState;
+import com.dahuzhou.scripteddriver.world.RouteState.NearestWaypointResult;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
@@ -18,6 +20,7 @@ import net.minecraft.registry.Registries;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
@@ -40,6 +43,16 @@ public final class ScriptedDriverCommands {
 			Text.literal("未知实体类型"));
 	private static final SimpleCommandExceptionType SPAWN_FAILED = new SimpleCommandExceptionType(
 			Text.literal("无法生成实体"));
+	private static final SimpleCommandExceptionType INDEX_OUT_OF_RANGE = new SimpleCommandExceptionType(
+			Text.literal("路径点序号超出范围（须为有效正整数）"));
+	private static final SimpleCommandExceptionType ROUTE_NAME_EXISTS = new SimpleCommandExceptionType(
+			Text.literal("目标线路名已存在"));
+	private static final SimpleCommandExceptionType NOTHING_TO_POP = new SimpleCommandExceptionType(
+			Text.literal("该线路没有可删除的路径点"));
+	private static final SimpleCommandExceptionType SAME_ROUTE_NAME = new SimpleCommandExceptionType(
+			Text.literal("新旧线路名不能相同"));
+	/** 与 {@link #routeInfo} 单次展示的最大点数 */
+	private static final int ROUTE_INFO_MAX_POINTS = 15;
 
 	private ScriptedDriverCommands() {
 	}
@@ -79,7 +92,49 @@ public final class ScriptedDriverCommands {
 														BoolArgumentType.getBool(ctx, "value"))))))
 						.then(literal("view")
 								.then(argument("name", StringArgumentType.string())
-										.executes(ctx -> routeView(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))))
+										.executes(ctx -> routeView(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
+						.then(literal("nearest")
+								.then(argument("name", StringArgumentType.string())
+										.executes(ctx -> routeNearest(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
+						.then(literal("pop")
+								.then(argument("name", StringArgumentType.string())
+										.executes(ctx -> routePop(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
+						.then(literal("delpoint")
+								.then(argument("name", StringArgumentType.string())
+										.then(argument("index", IntegerArgumentType.integer(1))
+												.executes(ctx -> routeDelpoint(ctx.getSource(),
+														StringArgumentType.getString(ctx, "name"),
+														IntegerArgumentType.getInteger(ctx, "index"))))))
+						.then(literal("insert")
+								.then(argument("name", StringArgumentType.string())
+										.then(argument("index", IntegerArgumentType.integer(1))
+												.executes(ctx -> routeInsert(ctx.getSource(),
+														StringArgumentType.getString(ctx, "name"),
+														IntegerArgumentType.getInteger(ctx, "index"))))))
+						.then(literal("move")
+								.then(argument("name", StringArgumentType.string())
+										.then(argument("index", IntegerArgumentType.integer(1))
+												.executes(ctx -> routeMove(ctx.getSource(),
+														StringArgumentType.getString(ctx, "name"),
+														IntegerArgumentType.getInteger(ctx, "index"))))))
+						.then(literal("copy")
+								.then(argument("from", StringArgumentType.string())
+										.then(argument("to", StringArgumentType.string())
+												.executes(ctx -> routeCopy(ctx.getSource(),
+														StringArgumentType.getString(ctx, "from"),
+														StringArgumentType.getString(ctx, "to"))))))
+						.then(literal("rename")
+								.then(argument("old", StringArgumentType.string())
+										.then(argument("new", StringArgumentType.string())
+												.executes(ctx -> routeRename(ctx.getSource(),
+														StringArgumentType.getString(ctx, "old"),
+														StringArgumentType.getString(ctx, "new"))))))
+						.then(literal("reverse")
+								.then(argument("name", StringArgumentType.string())
+										.executes(ctx -> routeReverse(ctx.getSource(), StringArgumentType.getString(ctx, "name")))))
+						.then(literal("info")
+								.then(argument("name", StringArgumentType.string())
+										.executes(ctx -> routeInfo(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))))
 				.then(literal("speed")
 						.then(literal("set")
 								.then(argument("blocksPerSecond", DoubleArgumentType.doubleArg(0.01, 128.0))
@@ -101,10 +156,18 @@ public final class ScriptedDriverCommands {
 		return RouteState.get(world);
 	}
 
+	private static void notifyRoutePreviewIfNeeded(ServerCommandSource source, String routeName) {
+		MinecraftServer server = source.getServer();
+		if (server != null) {
+			RoutePreviewWatchers.onRouteDataChanged(server, routeName);
+		}
+	}
+
 	private static int routeAdd(ServerCommandSource source, String name) throws CommandSyntaxException {
 		Vec3d pos = source.getPosition();
 		RouteState state = routes(source);
 		state.addPoint(name, pos);
+		notifyRoutePreviewIfNeeded(source, name);
 		source.sendFeedback(() -> Text.literal("已向线路 \"" + name + "\" 追加路径点 (" + formatVec(pos) + ")"), true);
 		return 1;
 	}
@@ -115,6 +178,7 @@ public final class ScriptedDriverCommands {
 			throw UNKNOWN_ROUTE.create();
 		}
 		state.clearRoute(name);
+		notifyRoutePreviewIfNeeded(source, name);
 		source.sendFeedback(() -> Text.literal("已清空线路 \"" + name + "\" 的路径点"), true);
 		return 1;
 	}
@@ -125,6 +189,7 @@ public final class ScriptedDriverCommands {
 			throw UNKNOWN_ROUTE.create();
 		}
 		state.deleteRoute(name);
+		notifyRoutePreviewIfNeeded(source, name);
 		source.sendFeedback(() -> Text.literal("已删除线路 \"" + name + "\""), true);
 		return 1;
 	}
@@ -149,6 +214,7 @@ public final class ScriptedDriverCommands {
 	private static int routeLoop(ServerCommandSource source, String name, boolean loop) {
 		RouteState state = routes(source);
 		state.setLoop(name, loop);
+		notifyRoutePreviewIfNeeded(source, name);
 		source.sendFeedback(() -> Text.literal("线路 \"" + name + "\" 循环：" + loop), true);
 		return 1;
 	}
@@ -161,6 +227,155 @@ public final class ScriptedDriverCommands {
 		return 1;
 	}
 
+	private static int routePop(ServerCommandSource source, String name) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		if (state.getPointCount(name) == 0) {
+			throw NOTHING_TO_POP.create();
+		}
+		state.removeLastPoint(name);
+		notifyRoutePreviewIfNeeded(source, name);
+		source.sendFeedback(() -> Text.literal("已删除线路 \"" + name + "\" 的最后一个路径点"), true);
+		return 1;
+	}
+
+	private static int routeDelpoint(ServerCommandSource source, String name, int index) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		if (!state.isValidPointIndex1Based(name, index)) {
+			throw INDEX_OUT_OF_RANGE.create();
+		}
+		state.removePointAt1Based(name, index);
+		notifyRoutePreviewIfNeeded(source, name);
+		source.sendFeedback(() -> Text.literal("已删除线路 \"" + name + "\" 的第 " + index + " 个路径点"), true);
+		return 1;
+	}
+
+	private static int routeInsert(ServerCommandSource source, String name, int index) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.isValidInsertIndex1Based(name, index)) {
+			throw INDEX_OUT_OF_RANGE.create();
+		}
+		Vec3d pos = source.getPosition();
+		state.insertPointAt1Based(name, index, pos);
+		notifyRoutePreviewIfNeeded(source, name);
+		source.sendFeedback(() -> Text.literal("已在线路 \"" + name + "\" 的第 " + index + " 位插入路径点 ("
+				+ formatVec(pos) + ")"), true);
+		return 1;
+	}
+
+	private static int routeMove(ServerCommandSource source, String name, int index) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		if (!state.isValidPointIndex1Based(name, index)) {
+			throw INDEX_OUT_OF_RANGE.create();
+		}
+		Vec3d pos = source.getPosition();
+		state.setPointAt1Based(name, index, pos);
+		notifyRoutePreviewIfNeeded(source, name);
+		source.sendFeedback(() -> Text.literal("已将线路 \"" + name + "\" 的第 " + index + " 个点移到 ("
+				+ formatVec(pos) + ")"), true);
+		return 1;
+	}
+
+	private static int routeCopy(ServerCommandSource source, String from, String to) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(from)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		state.copyRoute(from, to);
+		notifyRoutePreviewIfNeeded(source, to);
+		source.sendFeedback(() -> Text.literal("已复制线路 \"" + from + "\" → \"" + to + "\"（点列、循环、无重力）"), true);
+		return 1;
+	}
+
+	private static int routeRename(ServerCommandSource source, String oldName, String newName)
+			throws CommandSyntaxException {
+		if (oldName.equals(newName)) {
+			throw SAME_ROUTE_NAME.create();
+		}
+		RouteState state = routes(source);
+		if (!state.routeExists(oldName)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		if (state.routeExists(newName)) {
+			throw ROUTE_NAME_EXISTS.create();
+		}
+		state.renameRoute(oldName, newName);
+		MinecraftServer server = source.getServer();
+		if (server != null) {
+			RoutePreviewWatchers.onRouteRenamed(server, oldName, newName);
+		}
+		source.sendFeedback(() -> Text.literal("已将线路 \"" + oldName + "\" 重命名为 \"" + newName + "\""), true);
+		return 1;
+	}
+
+	private static int routeReverse(ServerCommandSource source, String name) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		if (state.getPointCount(name) == 0) {
+			throw EMPTY_ROUTE.create();
+		}
+		state.reversePoints(name);
+		notifyRoutePreviewIfNeeded(source, name);
+		source.sendFeedback(() -> Text.literal("已倒序线路 \"" + name + "\" 的路径点"), true);
+		return 1;
+	}
+
+	private static int routeInfo(ServerCommandSource source, String name) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		int n = state.getPointCount(name);
+		source.sendFeedback(() -> Text.literal("线路 \"" + name + "\"：" + n + " 点；循环=" + state.getLoop(name)
+				+ "；无重力=" + state.getNoGravity(name)), false);
+		if (n == 0) {
+			return 0;
+		}
+		List<Vec3d> pts = state.getPoints(name);
+		int show = Math.min(n, ROUTE_INFO_MAX_POINTS);
+		for (int i = 0; i < show; i++) {
+			int idx = i + 1;
+			Vec3d p = pts.get(i);
+			String line = "  #" + idx + " " + formatVec(p);
+			source.sendFeedback(() -> Text.literal(line), false);
+		}
+		if (n > ROUTE_INFO_MAX_POINTS) {
+			source.sendFeedback(() -> Text.literal(
+					"（共 " + n + " 点，仅显示前 " + ROUTE_INFO_MAX_POINTS + " 个）"), false);
+		}
+		return n;
+	}
+
+	private static int routeNearest(ServerCommandSource source, String name) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(name)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		Vec3d pos = source.getPosition();
+		NearestWaypointResult hit = state.findNearestWaypoint(name, pos).orElse(null);
+		if (hit == null) {
+			throw EMPTY_ROUTE.create();
+		}
+		String msg = String.format("线路 \"%s\"：离你最近的是第 %d 个点（共 %d 个），直线距离约 %.2f 方块，坐标 %s",
+				name,
+				hit.index1Based(),
+				state.getPointCount(name),
+				hit.distanceBlocks(),
+				formatVec(hit.point()));
+		source.sendFeedback(() -> Text.literal(msg), false);
+		return hit.index1Based();
+	}
+
 	private static int routeView(ServerCommandSource source, String name) throws CommandSyntaxException {
 		RouteState state = routes(source);
 		if (!state.routeExists(name)) {
@@ -171,11 +386,16 @@ public final class ScriptedDriverCommands {
 			throw EMPTY_ROUTE.create();
 		}
 		if (source.getEntity() instanceof ServerPlayerEntity player) {
-			RoutePreviewSender.send(player, pts);
-			source.sendFeedback(() -> Text.literal("已向你的客户端发送线路 \"" + name + "\"（绿色线段预览，约 120 秒内可见）"), true);
+			boolean nowOn = RoutePreviewWatchers.toggle(player, name, state);
+			if (nowOn) {
+				source.sendFeedback(() -> Text.literal("已开启线路 \"" + name
+						+ "\" 的持续预览（绿线；起点青、终点橙、中间红；再次执行可关闭；编辑会即时刷新）"), true);
+			} else {
+				source.sendFeedback(() -> Text.literal("已关闭线路 \"" + name + "\" 的预览"), true);
+			}
 		} else {
 			source.sendFeedback(() -> Text.literal("线路 \"" + name + "\" 共 " + pts.size()
-					+ " 点；绿色预览仅对玩家执行者发送，请在游戏中由玩家运行该命令"), false);
+					+ " 点；预览仅对玩家执行者生效，请在游戏中由玩家运行该命令"), false);
 		}
 		return pts.size();
 	}

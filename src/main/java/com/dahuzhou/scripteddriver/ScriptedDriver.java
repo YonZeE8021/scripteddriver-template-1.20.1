@@ -3,8 +3,10 @@ package com.dahuzhou.scripteddriver;
 import com.dahuzhou.scripteddriver.command.ScriptedDriverCommands;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
 import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
+import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -21,6 +23,8 @@ public class ScriptedDriver implements ModInitializer {
 	public void onInitialize() {
 		DriverManager.get().register();
 		ScriptedDriverCommands.register();
+		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
+				RoutePreviewWatchers.removePlayer(handler.getPlayer().getUuid()));
 		ServerEntityEvents.ENTITY_LOAD.register(ScriptedDriver::onEntityLoadResyncBoat);
 		LOGGER.info("ScriptedDriver loaded");
 	}

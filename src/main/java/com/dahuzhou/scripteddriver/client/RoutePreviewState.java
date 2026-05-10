@@ -5,21 +5,24 @@ import net.minecraft.util.math.Vec3d;
 import java.util.List;
 
 public final class RoutePreviewState {
+	private static boolean previewActive;
+	private static boolean previewLoop;
 	private static List<Vec3d> points = List.of();
-	private static long expireAtMs;
 
 	private RoutePreviewState() {
 	}
 
-	public static void setRoute(List<Vec3d> pts) {
-		points = List.copyOf(pts);
-		expireAtMs = System.currentTimeMillis() + 120_000L;
+	public static void applyServerPreview(boolean active, List<Vec3d> pts, boolean loop) {
+		previewActive = active;
+		previewLoop = active && loop;
+		points = active ? List.copyOf(pts) : List.of();
 	}
 
-	public static List<Vec3d> getRouteIfActive() {
-		if (points.isEmpty() || System.currentTimeMillis() > expireAtMs) {
-			return List.of();
-		}
-		return points;
+	public static List<Vec3d> getPointsIfPreviewActive() {
+		return previewActive ? points : List.of();
+	}
+
+	public static boolean isPreviewLoopClosed() {
+		return previewLoop;
 	}
 }

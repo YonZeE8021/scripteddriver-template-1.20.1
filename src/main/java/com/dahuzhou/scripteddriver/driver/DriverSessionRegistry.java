@@ -21,6 +21,7 @@ public final class DriverSessionRegistry {
 
 	private final ConcurrentHashMap<String, DriverSession> byId = new ConcurrentHashMap<>();
 	private final ConcurrentHashMap<UUID, String> pullerToId = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<UUID, String> fakePlayerToDriverId = new ConcurrentHashMap<>();
 
 	private DriverSessionRegistry() {
 	}
@@ -55,6 +56,9 @@ public final class DriverSessionRegistry {
 					pullerStepHeightBeforeDrive);
 			if (byId.putIfAbsent(id, session) == null) {
 				pullerToId.put(pullerUuid, id);
+				if (fakePlayerUuid != null) {
+					fakePlayerToDriverId.put(fakePlayerUuid, id);
+				}
 				return session;
 			}
 		}
@@ -73,9 +77,20 @@ public final class DriverSessionRegistry {
 		return byId.get(id);
 	}
 
+	public @Nullable DriverSession getByFakePlayerUuid(UUID fakePlayerUuid) {
+		String id = fakePlayerToDriverId.get(fakePlayerUuid);
+		if (id == null) {
+			return null;
+		}
+		return byId.get(id);
+	}
+
 	public void unregister(DriverSession session) {
 		byId.remove(session.driverId());
 		pullerToId.remove(session.pullerUuid());
+		if (session.fakePlayerUuid() != null) {
+			fakePlayerToDriverId.remove(session.fakePlayerUuid());
+		}
 	}
 
 	/**

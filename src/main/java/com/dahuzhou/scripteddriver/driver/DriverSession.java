@@ -22,6 +22,9 @@ public final class DriverSession {
 	private volatile double savedPathArcLength;
 	private volatile float savedBoatSmoothedYaw;
 	private volatile float stepHeightBeforeDrive;
+	/** 非空：由右键假人启动时绑定的真玩家；该玩家离开牵引体过远时自动暂停。 */
+	@Nullable
+	private volatile UUID proximityStopWatcherUuid;
 
 	public DriverSession(String driverId, RegistryKey<World> worldKey, UUID pullerUuid,
 			@Nullable UUID cartUuid, @Nullable UUID fakePlayerUuid, String routeName,
@@ -89,5 +92,18 @@ public final class DriverSession {
 		this.savedPathArcLength = driver.pathArcLength();
 		this.savedBoatSmoothedYaw = driver.boatSmoothedYaw();
 		this.stepHeightBeforeDrive = driver.stepHeightBeforeDrive();
+	}
+
+	@Nullable
+	public UUID proximityStopWatcherUuid() {
+		return proximityStopWatcherUuid;
+	}
+
+	public void setProximityStopWatcherUuid(@Nullable UUID uuid) {
+		this.proximityStopWatcherUuid = uuid;
+	}
+
+	public void clearProximityStopWatcherUuid() {
+		this.proximityStopWatcherUuid = null;
 	}
 }

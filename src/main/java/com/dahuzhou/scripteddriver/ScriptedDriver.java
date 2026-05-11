@@ -2,6 +2,7 @@ package com.dahuzhou.scripteddriver;
 
 import com.dahuzhou.scripteddriver.command.ScriptedDriverCommands;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.driver.DriverSession;
 import com.dahuzhou.scripteddriver.driver.DriverSessionRegistry;
 import com.dahuzhou.scripteddriver.entity.ScriptedDriverGroupHolder;
 import com.dahuzhou.scripteddriver.fakeplayer.ScriptedDriverFakePlayer;
@@ -10,12 +11,18 @@ import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.world.World;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +43,38 @@ public class ScriptedDriver implements ModInitializer {
 				RoutePreviewWatchers.removePlayer(handler.getPlayer().getUuid()));
 		ServerLifecycleEvents.SERVER_STARTED.register(ScriptedDriver::onServerStarted);
 		ServerEntityEvents.ENTITY_LOAD.register(ScriptedDriver::onEntityLoad);
+		UseEntityCallback.EVENT.register(ScriptedDriver::onUseScriptedDriverFakePlayer);
 		LOGGER.info("ScriptedDriver loaded");
+	}
+
+	private static ActionResult onUseScriptedDriverFakePlayer(PlayerEntity player, World world,
+			Hand hand, Entity entity, EntityHitResult hitResult) {
+		if (world.isClient() || !(world instanceof ServerWorld sw) || hand != Hand.MAIN_HAND) {
+			return ActionResult.PASS;
+		}
+		if (!(entity instanceof ScriptedDriverFakePlayer)) {
+			return ActionResult.PASS;
+		}
+		if (!(player instanceof ServerPlayerEntity sp) || player instanceof ScriptedDriverFakePlayer) {
+			return ActionResult.PASS;
+		}
+		DriverSession session = DriverSessionRegistry.get().getByFakePlayerUuid(entity.getUuid());
+		if (session == null) {
+			return ActionResult.PASS;
+		}
+		if (!session.worldKey().equals(sw.getRegistryKey())) {
+			return ActionResult.PASS;
+		}
+		Entity puller = sw.getEntity(session.pullerUuid());
+		if (puller == null || !puller.isAlive() || DriverManager.get().isDriven(puller)) {
+			return ActionResult.PASS;
+		}
+		if (!DriverManager.get().startDrivingFromSession(sw, session)) {
+			return ActionResult.PASS;
+		}
+		DriverManager.get().applySteering(puller);
+		session.setProximityStopWatcherUuid(sp.getUuid());
+		return ActionResult.SUCCESS;
 	}
 
 	private static void onServerStarted(MinecraftServer server) {

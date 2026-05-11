@@ -725,6 +725,7 @@ public final class ScriptedDriverCommands {
 		if (!DriverManager.get().startDrivingFromSession(world, session)) {
 			throw DRIVER_PULLER_MISSING.create();
 		}
+		session.clearProximityStopWatcherUuid();
 		DriverManager.get().applySteering(puller);
 		source.sendFeedback(() -> Text.literal("司机 " + id + " 已开始沿线路 \"" + session.routeName() + "\" 行驶"), true);
 		return 1;

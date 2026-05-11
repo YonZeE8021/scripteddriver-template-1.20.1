@@ -11,6 +11,8 @@ import net.minecraft.entity.MovementType;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
@@ -55,6 +57,9 @@ public final class DriverManager {
 	private static final double SCRIPTED_MOVE_STEP_ASSIST_Y = -5.0E-4;
 	/** Same base as {@link net.minecraft.entity.LivingEntity#travel} land branch ({@code d = 0.08}). */
 	private static final double VANILLA_TICK_GRAVITY = 0.08;
+	/** 右键假人启动后，监视玩家离开牵引体超过该距离（方块）则自动暂停。 */
+	private static final double PROXIMITY_STOP_BLOCKS = 10.0;
+	private static final double PROXIMITY_STOP_SQ = PROXIMITY_STOP_BLOCKS * PROXIMITY_STOP_BLOCKS;
 	private static final DriverManager INSTANCE = new DriverManager();
 
 	private final Map<UUID, ActiveDriver> active = new ConcurrentHashMap<>();
@@ -162,6 +167,7 @@ public final class DriverManager {
 		}
 		session.copyProgressFrom(ad);
 		endDriving(world, session.pullerUuid());
+		session.clearProximityStopWatcherUuid();
 		return true;
 	}
 
@@ -187,6 +193,33 @@ public final class DriverManager {
 		}
 	}
 
+	/**
+	 * @return true if driving was paused this tick (caller must skip steering).
+	 */
+	private boolean maybePauseForProximityWatcher(ServerWorld world, Entity puller) {
+		DriverSession session = DriverSessionRegistry.get().getByPullerUuid(puller.getUuid());
+		if (session == null) {
+			return false;
+		}
+		UUID watchUuid = session.proximityStopWatcherUuid();
+		if (watchUuid == null) {
+			return false;
+		}
+		MinecraftServer server = world.getServer();
+		if (server == null) {
+			return false;
+		}
+		ServerPlayerEntity watcher = server.getPlayerManager().getPlayer(watchUuid);
+		if (watcher == null
+				|| !watcher.isAlive()
+				|| !watcher.getWorld().getRegistryKey().equals(world.getRegistryKey())
+				|| watcher.squaredDistanceTo(puller) > PROXIMITY_STOP_SQ) {
+			pauseDrivingFromSession(world, session);
+			return true;
+		}
+		return false;
+	}
+
 	private static SmoothRoutePath smoothPathFor(String routeName, List<Vec3d> points, boolean loop,
 			Map<String, CachedSmoothPath> cache) {
 		int fp = SmoothRoutePath.fingerprint(points, loop);
@@ -205,6 +238,9 @@ public final class DriverManager {
 		}
 		ActiveDriver driver = active.get(entity.getUuid());
 		if (driver == null || !driver.worldKey().equals(world.getRegistryKey())) {
+			return;
+		}
+		if (maybePauseForProximityWatcher(world, entity)) {
 			return;
 		}
 		if (entity instanceof LivingEntity living) {

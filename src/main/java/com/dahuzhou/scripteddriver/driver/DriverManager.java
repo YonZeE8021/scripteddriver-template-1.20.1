@@ -8,9 +8,11 @@ import com.dahuzhou.scripteddriver.world.RouteState;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.MovementType;
+import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
@@ -225,9 +227,6 @@ public final class DriverManager {
 		double mx = motion.x;
 		double my = motion.y;
 		double mz = motion.z;
-		if (!noGravityRoute && !living.hasNoGravity()) {
-			my -= VANILLA_TICK_GRAVITY;
-		}
 		if (!living.isOnGround()
 				&& mx * mx + mz * mz > 1e-12
 				&& my > SCRIPTED_MOVE_STEP_ASSIST_Y
@@ -235,6 +234,33 @@ public final class DriverManager {
 			my = SCRIPTED_MOVE_STEP_ASSIST_Y;
 		}
 		living.move(MovementType.SELF, new Vec3d(mx, my, mz));
+		if (!noGravityRoute) {
+			applyVanillaLandVelocityAfterMove(living);
+		}
+	}
+
+	/**
+	 * Mirrors {@link net.minecraft.entity.LivingEntity#travel} land branch after {@code move}:
+	 * gravity on stored {@code y}, then horizontal slip/friction and vertical {@code 0.98} dampening.
+	 */
+	private static void applyVanillaLandVelocityAfterMove(LivingEntity living) {
+		Vec3d v = living.getVelocity();
+		// Same as {@link net.minecraft.entity.Entity#getVelocityAffectingPos()} (protected on Entity).
+		BlockPos blockPos = BlockPos.ofFloored(
+				living.getX(), living.getBoundingBox().minY - 0.5000001, living.getZ());
+		float p = living.getWorld().getBlockState(blockPos).getBlock().getSlipperiness();
+		float fxx = living.isOnGround() ? p * 0.91F : 0.91F;
+		double q = v.y;
+		if (living.hasStatusEffect(StatusEffects.LEVITATION)) {
+			q += (0.05 * (living.getStatusEffect(StatusEffects.LEVITATION).getAmplifier() + 1) - v.y) * 0.2;
+		} else if (!living.hasNoGravity()) {
+			q -= VANILLA_TICK_GRAVITY;
+		}
+		if (living.hasNoDrag()) {
+			living.setVelocity(v.x, q, v.z);
+		} else {
+			living.setVelocity(v.x * fxx, q * 0.98F, v.z * fxx);
+		}
 	}
 
 	private static void repairNiftyCartPull(ServerWorld world, Entity puller, ActiveDriver driver) {

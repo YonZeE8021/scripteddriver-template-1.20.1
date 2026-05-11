@@ -257,6 +257,10 @@ public final class ScriptedDriverCommands {
 				.then(literal("stop")
 						.then(argument("driverId", IntegerArgumentType.integer(0, 9999))
 								.executes(ctx -> driverStop(ctx.getSource(),
+										IntegerArgumentType.getInteger(ctx, "driverId")))))
+				.then(literal("remove")
+						.then(argument("driverId", IntegerArgumentType.integer(0, 9999))
+								.executes(ctx -> driverRemove(ctx.getSource(),
 										IntegerArgumentType.getInteger(ctx, "driverId"))))));
 	}
 
@@ -745,6 +749,21 @@ public final class ScriptedDriverCommands {
 			throw DRIVER_NOT_RUNNING.create();
 		}
 		source.sendFeedback(() -> Text.literal("司机 " + id + " 已暂停；可再次使用 /scripteddriver start " + id + " 继续"), true);
+		return 1;
+	}
+
+	private static int driverRemove(ServerCommandSource source, int driverIdNum) throws CommandSyntaxException {
+		String id = String.format("%04d", driverIdNum);
+		DriverSession session = DriverSessionRegistry.get().getByDriverId(id);
+		if (session == null) {
+			throw UNKNOWN_DRIVER.create();
+		}
+		ServerWorld world = source.getWorld();
+		if (!session.worldKey().equals(world.getRegistryKey())) {
+			throw DRIVER_WRONG_WORLD.create();
+		}
+		DriverSessionRegistry.get().discardGroupEntities(world, session);
+		source.sendFeedback(() -> Text.literal("已删除司机 " + id + " 对应的实体组"), true);
 		return 1;
 	}
 

@@ -9,6 +9,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.GameMode;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Server-side fake player used as a mount passenger with a real {@link GameProfile} (skin syncs to vanilla clients).
@@ -46,9 +47,11 @@ public final class ScriptedDriverFakePlayer extends ServerPlayerEntity {
 	/**
 	 * Joins the world as a connected player, mounts {@code vehicle} as passenger (creative, not flying, invulnerable).
 	 *
-	 * @return false if mount failed (caller should discard {@code vehicle} if appropriate)
+	 * @return the fake player on success, or {@code null} if mount failed (caller should discard
+	 *         {@code vehicle} if appropriate)
 	 */
-	public static boolean joinWorldAndMount(ServerWorld world, Entity vehicle, GameProfile profile) {
+	@Nullable
+	public static ScriptedDriverFakePlayer joinWorldAndMount(ServerWorld world, Entity vehicle, GameProfile profile) {
 		MinecraftServer server = world.getServer();
 		ScriptedDriverFakePlayer player = create(server, world, profile);
 		FakeClientConnection connection = new FakeClientConnection();
@@ -63,8 +66,8 @@ public final class ScriptedDriverFakePlayer extends ServerPlayerEntity {
 		if (!player.startRiding(vehicle, true)) {
 			ScriptedDriver.LOGGER.warn("Fake player failed to mount vehicle {}", vehicle.getUuid());
 			server.getPlayerManager().remove(player);
-			return false;
+			return null;
 		}
-		return true;
+		return player;
 	}
 }

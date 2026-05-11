@@ -1,7 +1,11 @@
 package com.dahuzhou.scripteddriver.command;
 
+import com.dahuzhou.scripteddriver.ScriptedDriverRuntime;
 import com.dahuzhou.scripteddriver.compat.NiftyCartsCompat;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.driver.DriverSession;
+import com.dahuzhou.scripteddriver.driver.DriverSessionRegistry;
+import com.dahuzhou.scripteddriver.entity.ScriptedDriverGroupHelper;
 import com.dahuzhou.scripteddriver.fakeplayer.ScriptedDriverFakePlayer;
 import com.dahuzhou.scripteddriver.network.RoutePreviewPackets;
 import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
@@ -72,6 +76,16 @@ public final class ScriptedDriverCommands {
 			Text.literal("无效的木种（如 oak、dark_oak、birch）"));
 	private static final SimpleCommandExceptionType NIFTY_ATTACH_FAILED = new SimpleCommandExceptionType(
 			Text.literal("车厢无法挂接到牵引实体（请确认马已驯服且可装鞍，或检查 Nifty pullEntities 配置）"));
+	private static final SimpleCommandExceptionType UNKNOWN_DRIVER = new SimpleCommandExceptionType(
+			Text.literal("无效的司机编号（未找到对应实体组）"));
+	private static final SimpleCommandExceptionType DRIVER_ALREADY_RUNNING = new SimpleCommandExceptionType(
+			Text.literal("该司机已在运行中"));
+	private static final SimpleCommandExceptionType DRIVER_NOT_RUNNING = new SimpleCommandExceptionType(
+			Text.literal("该司机当前未在运行"));
+	private static final SimpleCommandExceptionType DRIVER_PULLER_MISSING = new SimpleCommandExceptionType(
+			Text.literal("牵引实体已不存在或已死亡"));
+	private static final SimpleCommandExceptionType DRIVER_WRONG_WORLD = new SimpleCommandExceptionType(
+			Text.literal("该司机组注册在另一维度，请在对应世界执行命令"));
 	/** 与 {@link #routeInfo} 单次展示的最大点数 */
 	private static final int ROUTE_INFO_MAX_POINTS = 15;
 	/** Nifty 车厢生成在路径朝向的反方向偏移（方块）。 */
@@ -226,7 +240,15 @@ public final class ScriptedDriverCommands {
 																IdentifierArgumentType.getIdentifier(ctx, "entity"),
 																null,
 																IdentifierArgumentType.getIdentifier(ctx, "cart"),
-																StringArgumentType.getString(ctx, "wood")))))))));
+																StringArgumentType.getString(ctx, "wood"))))))))
+				.then(literal("start")
+						.then(argument("driverId", IntegerArgumentType.integer(0, 9999))
+								.executes(ctx -> driverStart(ctx.getSource(),
+										IntegerArgumentType.getInteger(ctx, "driverId")))))
+				.then(literal("stop")
+						.then(argument("driverId", IntegerArgumentType.integer(0, 9999))
+								.executes(ctx -> driverStop(ctx.getSource(),
+										IntegerArgumentType.getInteger(ctx, "driverId"))))));
 	}
 
 	private static RouteState routes(ServerCommandSource source) {
@@ -547,6 +569,8 @@ public final class ScriptedDriverCommands {
 		if (!world.spawnEntity(entity)) {
 			throw SPAWN_FAILED.create();
 		}
+		@Nullable
+		ScriptedDriverFakePlayer fakePlayer = null;
 		if (skinPlayerUuid != null) {
 			MinecraftServer server = world.getServer();
 			if (server == null) {
@@ -554,7 +578,8 @@ public final class ScriptedDriverCommands {
 				throw SPAWN_FAILED.create();
 			}
 			GameProfile passengerProfile = buildFakePassengerProfile(skinPlayerUuid, server);
-			if (!ScriptedDriverFakePlayer.joinWorldAndMount(world, entity, passengerProfile)) {
+			fakePlayer = ScriptedDriverFakePlayer.joinWorldAndMount(world, entity, passengerProfile);
+			if (fakePlayer == null) {
 				entity.discard();
 				throw NOT_RIDEABLE.create();
 			}
@@ -616,20 +641,67 @@ public final class ScriptedDriverCommands {
 		}
 
 		double speed = state.getDefaultSpeedBlocksPerSecond();
-		if (cartEntity != null) {
-			DriverManager.get().start(world, entity, routeName, speed, cartEntity.getUuid());
-		} else {
-			DriverManager.get().start(world, entity, routeName, speed);
-		}
-		DriverManager.get().applySteering(entity);
+		float pullerStepBefore = entity.getStepHeight();
+		DriverSession newSession = DriverSessionRegistry.get().registerNewSession(
+				world,
+				entity.getUuid(),
+				cartEntity != null ? cartEntity.getUuid() : null,
+				fakePlayer != null ? fakePlayer.getUuid() : null,
+				routeName,
+				speed,
+				pullerStepBefore);
+		ScriptedDriverGroupHelper.attachGroup(entity, cartEntity, fakePlayer, ScriptedDriverRuntime.getSessionToken());
 
+		final String driverId = newSession.driverId();
 		final String cartSuffix = cartEntity == null ? ""
 				: "，车厢 " + cartId + (woodId != null ? "（木种 " + woodId + "）" : "（默认 oak）")
 						+ " 已与牵引实体挂钩（车厢未锁定，可乘坐；脱钩后脚本会尝试拉回）";
-		source.sendFeedback(() -> Text.literal("已生成 " + entityId + " 并沿线路 \"" + routeName + "\" 行驶（速度 "
-				+ speed + " 方块/秒）"
-				+ (skinPlayerUuid != null ? "，已挂载假玩家（玩家实体）" : "")
+		source.sendFeedback(() -> Text.literal("已生成 " + entityId + "，线路 \"" + routeName + "\"，司机编号 "
+				+ driverId + "（速度 " + speed + " 方块/秒）。使用 /scripteddriver start " + driverId + " 开始行驶"
+				+ (skinPlayerUuid != null ? "；已挂载假玩家" : "")
 				+ cartSuffix), true);
+		return 1;
+	}
+
+	private static int driverStart(ServerCommandSource source, int driverIdNum) throws CommandSyntaxException {
+		String id = String.format("%04d", driverIdNum);
+		DriverSession session = DriverSessionRegistry.get().getByDriverId(id);
+		if (session == null) {
+			throw UNKNOWN_DRIVER.create();
+		}
+		ServerWorld world = source.getWorld();
+		if (!session.worldKey().equals(world.getRegistryKey())) {
+			throw DRIVER_WRONG_WORLD.create();
+		}
+		Entity puller = world.getEntity(session.pullerUuid());
+		if (puller == null || !puller.isAlive()) {
+			throw DRIVER_PULLER_MISSING.create();
+		}
+		if (DriverManager.get().isDriven(puller)) {
+			throw DRIVER_ALREADY_RUNNING.create();
+		}
+		if (!DriverManager.get().startDrivingFromSession(world, session)) {
+			throw DRIVER_PULLER_MISSING.create();
+		}
+		DriverManager.get().applySteering(puller);
+		source.sendFeedback(() -> Text.literal("司机 " + id + " 已开始沿线路 \"" + session.routeName() + "\" 行驶"), true);
+		return 1;
+	}
+
+	private static int driverStop(ServerCommandSource source, int driverIdNum) throws CommandSyntaxException {
+		String id = String.format("%04d", driverIdNum);
+		DriverSession session = DriverSessionRegistry.get().getByDriverId(id);
+		if (session == null) {
+			throw UNKNOWN_DRIVER.create();
+		}
+		ServerWorld world = source.getWorld();
+		if (!session.worldKey().equals(world.getRegistryKey())) {
+			throw DRIVER_WRONG_WORLD.create();
+		}
+		if (!DriverManager.get().pauseDrivingFromSession(world, session)) {
+			throw DRIVER_NOT_RUNNING.create();
+		}
+		source.sendFeedback(() -> Text.literal("司机 " + id + " 已暂停；可再次使用 /scripteddriver start " + id + " 继续"), true);
 		return 1;
 	}
 

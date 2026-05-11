@@ -18,16 +18,17 @@ public final class ActiveDriver {
 	/** 沿平滑路径的弧长进度（米），用于投影与前瞻。 */
 	private double pathArcLength;
 	/** 船：服务端平滑后的偏航（度），首帧前为 NaN。 */
-	private float boatSmoothedYaw = Float.NaN;
+	private float boatSmoothedYaw;
 
 	public ActiveDriver(UUID entityUuid, String routeName, RegistryKey<World> worldKey,
-			double speedBlocksPerSecond, double pathArcLength, float stepHeightBeforeDrive,
-			@Nullable UUID niftyAttachedCartUuid) {
+			double speedBlocksPerSecond, double pathArcLength, float boatSmoothedYawInitial,
+			float stepHeightBeforeDrive, @Nullable UUID niftyAttachedCartUuid) {
 		this.entityUuid = entityUuid;
 		this.routeName = routeName;
 		this.worldKey = worldKey;
 		this.speedBlocksPerSecond = speedBlocksPerSecond;
 		this.pathArcLength = pathArcLength;
+		this.boatSmoothedYaw = boatSmoothedYawInitial;
 		this.stepHeightBeforeDrive = stepHeightBeforeDrive;
 		this.niftyAttachedCartUuid = niftyAttachedCartUuid;
 	}

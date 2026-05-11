@@ -108,6 +108,14 @@ public final class DriverManager {
 
 	public void start(ServerWorld world, Entity entity, String routeName, double speedBlocksPerSecond,
 			@Nullable UUID niftyAttachedCartUuid) {
+		start(world, entity, routeName, speedBlocksPerSecond, niftyAttachedCartUuid, 0.0, Float.NaN);
+	}
+
+	/**
+	 * Begins scripted motion with optional restored path progress (e.g. after {@code /scripteddriver stop}).
+	 */
+	public void start(ServerWorld world, Entity entity, String routeName, double speedBlocksPerSecond,
+			@Nullable UUID niftyAttachedCartUuid, double initialPathArcLength, float initialBoatSmoothedYaw) {
 		float prevStep = entity.getStepHeight();
 		entity.setStepHeight(SCRIPTED_STEP_HEIGHT);
 		active.put(entity.getUuid(), new ActiveDriver(
@@ -115,10 +123,46 @@ public final class DriverManager {
 				routeName,
 				world.getRegistryKey(),
 				speedBlocksPerSecond,
-				0.0,
+				initialPathArcLength,
+				initialBoatSmoothedYaw,
 				prevStep,
 				niftyAttachedCartUuid));
 		BoatDriverSyncSender.broadcast(world, entity.getUuid(), true);
+	}
+
+	/**
+	 * Starts driving from a registered {@link DriverSession}; returns false if entity missing, dead, or already active.
+	 */
+	public boolean startDrivingFromSession(ServerWorld world, DriverSession session) {
+		if (!session.worldKey().equals(world.getRegistryKey())) {
+			return false;
+		}
+		Entity entity = world.getEntity(session.pullerUuid());
+		if (entity == null || !entity.isAlive()) {
+			return false;
+		}
+		if (active.containsKey(session.pullerUuid())) {
+			return false;
+		}
+		start(world, entity, session.routeName(), session.speedBlocksPerSecond(), session.cartUuid(),
+				session.savedPathArcLength(), session.savedBoatSmoothedYaw());
+		return true;
+	}
+
+	/**
+	 * Stops scripted motion for the session's puller and copies progress into the session for a later {@code start}.
+	 */
+	public boolean pauseDrivingFromSession(ServerWorld world, DriverSession session) {
+		if (!session.worldKey().equals(world.getRegistryKey())) {
+			return false;
+		}
+		ActiveDriver ad = active.get(session.pullerUuid());
+		if (ad == null) {
+			return false;
+		}
+		session.copyProgressFrom(ad);
+		endDriving(world, session.pullerUuid());
+		return true;
 	}
 
 	public void remove(ServerWorld world, UUID entityUuid) {
@@ -133,6 +177,13 @@ public final class DriverManager {
 				entity.setStepHeight(driver.stepHeightBeforeDrive());
 			}
 			BoatDriverSyncSender.broadcast(world, uuid, false);
+		}
+	}
+
+	private void discardManagedGroupIfAny(ServerWorld world, UUID pullerUuid) {
+		DriverSession session = DriverSessionRegistry.get().getByPullerUuid(pullerUuid);
+		if (session != null) {
+			DriverSessionRegistry.get().discardGroupEntities(world, session);
 		}
 	}
 
@@ -163,7 +214,9 @@ public final class DriverManager {
 		List<Vec3d> points = new ArrayList<>(routes.getPoints(driver.routeName()));
 		if (points.isEmpty()) {
 			entity.setVelocity(Vec3d.ZERO);
-			endDriving(world, entity.getUuid());
+			UUID pullerUuid = entity.getUuid();
+			endDriving(world, pullerUuid);
+			discardManagedGroupIfAny(world, pullerUuid);
 			return;
 		}
 		boolean loop = routes.getLoop(driver.routeName());
@@ -174,7 +227,9 @@ public final class DriverManager {
 		SmoothRoutePath path = smoothPathFor(driver.routeName(), points, loop, smoothPathCache);
 		if (path.isEmpty()) {
 			entity.setVelocity(Vec3d.ZERO);
-			endDriving(world, entity.getUuid());
+			UUID pullerUuid = entity.getUuid();
+			endDriving(world, pullerUuid);
+			discardManagedGroupIfAny(world, pullerUuid);
 			return;
 		}
 
@@ -185,7 +240,9 @@ public final class DriverManager {
 
 		if (!loop && pathS >= totalLen - PATH_END_EPS) {
 			entity.setVelocity(Vec3d.ZERO);
-			endDriving(world, entity.getUuid());
+			UUID pullerUuid = entity.getUuid();
+			endDriving(world, pullerUuid);
+			discardManagedGroupIfAny(world, pullerUuid);
 			return;
 		}
 

@@ -62,9 +62,10 @@ public abstract class BoatEntityMixin {
 	@Inject(method = "tick", at = @At("TAIL"))
 	private void scriptedDriver$afterBoatTick(CallbackInfo ci) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		if (DriverManager.get().isDriven(self)) {
+		if (!self.getWorld().isClient() && DriverManager.get().isDriven(self)) {
 			this.yawVelocity = 0.0f;
 			self.setInputs(false, false, false, false);
+			DriverManager.get().applySteering(self);
 		}
 	}
 }

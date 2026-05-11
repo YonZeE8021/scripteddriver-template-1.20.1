@@ -4,7 +4,6 @@ import com.dahuzhou.scripteddriver.mixin.BoatEntityAccessor;
 import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
 import com.dahuzhou.scripteddriver.path.SmoothRoutePath;
 import com.dahuzhou.scripteddriver.world.RouteState;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
@@ -54,24 +53,9 @@ public final class DriverManager {
 	}
 
 	public void register() {
-		ServerTickEvents.END_WORLD_TICK.register(this::applySteeringToBoatsAfterEntities);
-	}
-
-	/**
-	 * Boats let passengers / vanilla logic overwrite velocity and yaw during {@link BoatEntity#tick}.
-	 * Applying scripted motion after all entities in the world have ticked keeps movement and heading stable,
-	 * including when a player is riding.
-	 */
-	private void applySteeringToBoatsAfterEntities(ServerWorld world) {
-		for (ActiveDriver driver : active.values()) {
-			if (!driver.worldKey().equals(world.getRegistryKey())) {
-				continue;
-			}
-			Entity entity = world.getEntity(driver.entityUuid());
-			if (entity instanceof BoatEntity boat && boat.isAlive()) {
-				applySteering(boat);
-			}
-		}
+		// Scripted boat motion: see {@link com.dahuzhou.scripteddriver.mixin.BoatEntityMixin} tick TAIL
+		// (after {@link BoatEntity#updateVelocity}). END_WORLD_TICK alone was insufficient when a fake
+		// {@link net.minecraft.server.network.ServerPlayerEntity} is the controlling passenger.
 	}
 
 	public boolean isDriven(Entity entity) {

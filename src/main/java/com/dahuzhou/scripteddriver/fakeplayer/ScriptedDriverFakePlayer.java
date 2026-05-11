@@ -1,11 +1,13 @@
 package com.dahuzhou.scripteddriver.fakeplayer;
 
 import com.dahuzhou.scripteddriver.ScriptedDriver;
+import com.dahuzhou.scripteddriver.driver.DriverManager;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.entity.Entity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.GameMode;
 
 /**
@@ -16,6 +18,25 @@ import net.minecraft.world.GameMode;
 public final class ScriptedDriverFakePlayer extends ServerPlayerEntity {
 	public ScriptedDriverFakePlayer(MinecraftServer server, ServerWorld world, GameProfile profile) {
 		super(server, world, profile);
+	}
+
+	@Override
+	public void tick() {
+		super.tick();
+		Entity vehicle = getVehicle();
+		if (vehicle != null && vehicle.isAlive() && !getWorld().isClient()
+				&& DriverManager.get().isDriven(vehicle)) {
+			float y = MathHelper.wrapDegrees(vehicle.getYaw());
+			setYaw(y);
+			setBodyYaw(y);
+			setHeadYaw(y);
+			prevYaw = y;
+			prevBodyYaw = y;
+			prevHeadYaw = y;
+			float p = vehicle.getPitch();
+			setPitch(p);
+			prevPitch = p;
+		}
 	}
 
 	public static ScriptedDriverFakePlayer create(MinecraftServer server, ServerWorld world, GameProfile profile) {

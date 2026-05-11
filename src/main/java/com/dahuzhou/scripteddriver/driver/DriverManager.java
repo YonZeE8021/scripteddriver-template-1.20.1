@@ -26,6 +26,16 @@ public final class DriverManager {
 	private static final double PATH_END_EPS = 0.22;
 	/** 闭合路径过接缝：旧进度接近全长且投影回到起点附近时，将进度接到新一圈。 */
 	private static final double LOOP_SEAM_ARC_BLOCKS = 1.85;
+
+	/** 船：粗控制点前向窗口（段数），局部再细分用于前瞻。 */
+	private static final int BOAT_FORWARD_CONTROL_SEGMENTS = 6;
+	/** 船：窗口内 Catmull-Rom 每段步数（越高弯道几何越细，仅每船每 tick 临时构建）。 */
+	private static final int BOAT_STEPS_PER_SEGMENT = 52;
+	/** 船：每 tick 最大偏航变化（度），随速度略增，便于原版客户端插值显得顺滑。 */
+	private static final float BOAT_YAW_MAX_STEP_MIN = 5.5f;
+	private static final float BOAT_YAW_MAX_STEP_MAX = 13.5f;
+	private static final float BOAT_YAW_SPEED_SCALE = 0.42f;
+
 	/** While scripted, allow stepping up full blocks (similar to horses). */
 	private static final float SCRIPTED_STEP_HEIGHT = 1.0f;
 	private static final DriverManager INSTANCE = new DriverManager();
@@ -149,11 +159,15 @@ public final class DriverManager {
 		double lookAlong = PATH_LOOKAHEAD_MIN_BLOCKS + speedPerTick * 20.0 * PATH_LOOKAHEAD_SPEED_SCALE;
 		double sLook = loop ? path.normalizeArcLength(pathS + lookAlong) : Math.min(pathS + lookAlong, totalLen);
 		Vec3d lookPos = path.positionAtS(sLook);
-		Vec3d toLook = lookPos.subtract(pos);
-		applyVelocityAndYaw(entity, toLook, speedPerTick, noGravityRoute, lookPos, path, pathS);
-		if (entity instanceof BoatEntity boat) {
-			BoatDriverSyncSender.broadcastBoatYaw(world, entity.getUuid(), boat.getYaw());
+		if (entity instanceof BoatEntity) {
+			Vec3d boatLook = SmoothRoutePath.boatLookaheadWorldPosition(
+					points, loop, pos, lookAlong, BOAT_FORWARD_CONTROL_SEGMENTS, BOAT_STEPS_PER_SEGMENT);
+			if (boatLook.squaredDistanceTo(pos) > 1e-8) {
+				lookPos = boatLook;
+			}
 		}
+		Vec3d toLook = lookPos.subtract(pos);
+		applyVelocityAndYaw(entity, toLook, speedPerTick, noGravityRoute, lookPos, path, pathS, driver);
 	}
 
 	private static double advanceMonotonicPathS(double pathS, double sProj, SmoothRoutePath path) {
@@ -172,13 +186,13 @@ public final class DriverManager {
 	}
 
 	private static void applyVelocityAndYaw(Entity entity, Vec3d toLook, double speedPerTick, boolean noGravityRoute,
-			Vec3d lookAtWorld, SmoothRoutePath path, double pathS) {
+			Vec3d lookAtWorld, SmoothRoutePath path, double pathS, ActiveDriver driver) {
 		Vec3d motion;
 		if (noGravityRoute) {
 			double len = toLook.length();
 			if (len < 1e-8) {
 				entity.setVelocity(Vec3d.ZERO);
-				applyFacingFromLookTarget(entity, lookAtWorld, Vec3d.ZERO, true);
+				applyFacingFromLookTarget(entity, lookAtWorld, Vec3d.ZERO, true, driver);
 				return;
 			}
 			motion = toLook.multiply(speedPerTick / len);
@@ -194,7 +208,7 @@ public final class DriverManager {
 			if (hLen < 1e-8) {
 				Vec3d v = entity.getVelocity();
 				entity.setVelocity(0.0, v.y, 0.0);
-				applyFacingFromLookTarget(entity, lookAtWorld, motionFallbackHorizontal(entity), noGravityRoute);
+				applyFacingFromLookTarget(entity, lookAtWorld, motionFallbackHorizontal(entity), noGravityRoute, driver);
 				return;
 			}
 			Vec3d hMotion = horiz.multiply(speedPerTick / hLen);
@@ -202,7 +216,7 @@ public final class DriverManager {
 			motion = new Vec3d(hMotion.x, v.y, hMotion.z);
 			entity.setVelocity(motion);
 		}
-		applyFacingFromLookTarget(entity, lookAtWorld, motion, noGravityRoute);
+		applyFacingFromLookTarget(entity, lookAtWorld, motion, noGravityRoute, driver);
 	}
 
 	private static Vec3d motionFallbackHorizontal(Entity entity) {
@@ -211,7 +225,7 @@ public final class DriverManager {
 	}
 
 	private static void applyFacingFromLookTarget(Entity entity, Vec3d lookAtWorld, Vec3d motion,
-			boolean noGravityRoute) {
+			boolean noGravityRoute, ActiveDriver driver) {
 		double lx = lookAtWorld.x - entity.getX();
 		double lz = lookAtWorld.z - entity.getZ();
 		double hLookLen = Math.sqrt(lx * lx + lz * lz);
@@ -227,7 +241,7 @@ public final class DriverManager {
 			}
 		}
 		if (entity instanceof BoatEntity boat) {
-			applyBoatFacing(boat, targetYaw);
+			applyBoatFacing(boat, targetYaw, driver);
 			return;
 		}
 		entity.setYaw(targetYaw);
@@ -255,15 +269,32 @@ public final class DriverManager {
 		entity.prevPitch = pitch;
 	}
 
-	/** 服务端瞬时对齐；客户端视觉平滑由 {@link com.dahuzhou.scripteddriver.client.ClientBoatYawSmoother} 按帧处理。 */
-	private static void applyBoatFacing(BoatEntity boat, float targetYawDeg) {
-		float yaw = MathHelper.wrapDegrees(targetYawDeg);
-		boat.setYaw(yaw);
-		boat.prevYaw = yaw;
+	/**
+	 * 每 tick 小步逼近理想朝向，配合原版实体同步插值；不依赖客户端自定义包。
+	 */
+	private static void applyBoatFacing(BoatEntity boat, float targetYawDeg, ActiveDriver driver) {
+		float target = MathHelper.wrapDegrees(targetYawDeg);
+		float cur = driver.boatSmoothedYaw();
+		if (Float.isNaN(cur)) {
+			cur = MathHelper.wrapDegrees(boat.getYaw());
+			driver.setBoatSmoothedYaw(cur);
+		}
+		float delta = MathHelper.wrapDegrees(target - cur);
+		float maxStep = boatMaxYawStepDegrees(driver.speedBlocksPerSecond());
+		float step = MathHelper.clamp(delta, -maxStep, maxStep);
+		float newYaw = MathHelper.wrapDegrees(cur + step);
+		driver.setBoatSmoothedYaw(newYaw);
+		boat.prevYaw = cur;
+		boat.setYaw(newYaw);
 		BoatEntityAccessor access = (BoatEntityAccessor) (Object) boat;
-		access.scripteddriver_setBoatYaw(yaw);
+		access.scripteddriver_setBoatYaw(newYaw);
 		access.scripteddriver_setBoatPitch(0.0f);
 		boat.setPitch(0.0f);
 		boat.prevPitch = 0.0f;
+	}
+
+	private static float boatMaxYawStepDegrees(double speedBlocksPerSecond) {
+		float extra = (float) (speedBlocksPerSecond * BOAT_YAW_SPEED_SCALE);
+		return MathHelper.clamp(BOAT_YAW_MAX_STEP_MIN + extra, BOAT_YAW_MAX_STEP_MIN, BOAT_YAW_MAX_STEP_MAX);
 	}
 }

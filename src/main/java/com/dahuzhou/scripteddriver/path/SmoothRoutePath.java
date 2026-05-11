@@ -11,8 +11,8 @@ import java.util.List;
  * Catmull-Rom 密化折线 + 累计弧长，用于平滑路径跟随与前瞻采样。
  */
 public final class SmoothRoutePath {
-	/** 控制点稀疏时适当增大可使弯道几何更细（船前瞻方向变化更缓）。 */
-	private static final int STEPS_PER_SEGMENT = 20;
+	/** 全局缓存路径（所有实体共用）— 保持适中密度以平衡性能。 */
+	private static final int STEPS_PER_SEGMENT = 14;
 
 	private final List<Vec3d> samples;
 	private final double[] cumLen;
@@ -27,9 +27,14 @@ public final class SmoothRoutePath {
 	}
 
 	public static SmoothRoutePath build(List<Vec3d> control, boolean loop) {
+		return build(control, loop, STEPS_PER_SEGMENT);
+	}
+
+	public static SmoothRoutePath build(List<Vec3d> control, boolean loop, int stepsPerSegment) {
 		if (control.size() < 2) {
 			return new SmoothRoutePath(List.of(), new double[0], 0.0, loop);
 		}
+		int steps = Math.max(2, stepsPerSegment);
 		List<Vec3d> dense = new ArrayList<>();
 		int segCount = loop ? control.size() : control.size() - 1;
 		for (int seg = 0; seg < segCount; seg++) {
@@ -37,11 +42,11 @@ public final class SmoothRoutePath {
 			Vec3d p1 = crP1(control, seg, loop);
 			Vec3d p2 = crP2(control, seg, loop);
 			Vec3d p3 = crP3(control, seg, loop);
-			for (int k = 0; k < STEPS_PER_SEGMENT; k++) {
+			for (int k = 0; k < steps; k++) {
 				if (seg > 0 && k == 0) {
 					continue;
 				}
-				double t = k / (double) STEPS_PER_SEGMENT;
+				double t = k / (double) steps;
 				dense.add(catmullRom(p0, p1, p2, p3, t));
 			}
 		}
@@ -65,6 +70,64 @@ public final class SmoothRoutePath {
 		}
 		double total = cum[dense.size() - 1];
 		return new SmoothRoutePath(List.copyOf(dense), cum, total, loop);
+	}
+
+	/**
+	 * 船专用：在粗控制点附近取前向窗口，高细分后得到前瞻点（不写回全局路径缓存）。
+	 *
+	 * @param forwardControlSegments 大致向前覆盖的控制段数量（计划约 6）
+	 */
+	public static Vec3d boatLookaheadWorldPosition(List<Vec3d> control, boolean loop, Vec3d entityPos,
+			double lookAlongBlocks, int forwardControlSegments, int boatStepsPerSegment) {
+		if (control.size() < 2 || lookAlongBlocks <= 0.0) {
+			return entityPos;
+		}
+		List<Vec3d> window = extractForwardControlWindow(control, loop, entityPos, forwardControlSegments);
+		if (window.size() < 2) {
+			return entityPos;
+		}
+		SmoothRoutePath local = build(window, false, boatStepsPerSegment);
+		if (local.isEmpty()) {
+			return entityPos;
+		}
+		double s = local.closestS(entityPos, 0.0);
+		double sLook = Math.min(s + lookAlongBlocks, local.totalLength());
+		return local.positionAtS(sLook);
+	}
+
+	private static List<Vec3d> extractForwardControlWindow(List<Vec3d> cp, boolean loop, Vec3d pos,
+			int forwardSegs) {
+		int n = cp.size();
+		int segCount = loop ? n : n - 1;
+		int bestSeg = 0;
+		double bestD2 = Double.POSITIVE_INFINITY;
+		for (int s = 0; s < segCount; s++) {
+			Vec3d a = cp.get(s);
+			Vec3d b = loop ? cp.get((s + 1) % n) : cp.get(s + 1);
+			double t = closestPointOnSegmentT(pos, a, b);
+			Vec3d q = lerp(a, b, t);
+			double d2 = pos.squaredDistanceTo(q);
+			if (d2 < bestD2) {
+				bestD2 = d2;
+				bestSeg = s;
+			}
+		}
+		List<Vec3d> out = new ArrayList<>();
+		if (!loop) {
+			int start = Math.max(0, bestSeg - 1);
+			int end = Math.min(n - 1, bestSeg + forwardSegs + 2);
+			for (int i = start; i <= end; i++) {
+				out.add(cp.get(i));
+			}
+		} else {
+			int idx = (bestSeg - 1 + n) % n;
+			int count = Math.min(n, forwardSegs + 4);
+			for (int k = 0; k < count; k++) {
+				out.add(cp.get(idx));
+				idx = (idx + 1) % n;
+			}
+		}
+		return out;
 	}
 
 	private static Vec3d crP0(List<Vec3d> c, int seg, boolean loop) {

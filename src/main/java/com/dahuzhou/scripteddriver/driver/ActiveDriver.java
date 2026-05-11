@@ -13,6 +13,8 @@ public final class ActiveDriver {
 	private double speedBlocksPerSecond;
 	/** 沿平滑路径的弧长进度（米），用于投影与前瞻。 */
 	private double pathArcLength;
+	/** 船：服务端平滑后的偏航（度），首帧前为 NaN。 */
+	private float boatSmoothedYaw = Float.NaN;
 
 	public ActiveDriver(UUID entityUuid, String routeName, RegistryKey<World> worldKey,
 			double speedBlocksPerSecond, double pathArcLength, float stepHeightBeforeDrive) {
@@ -54,5 +56,13 @@ public final class ActiveDriver {
 
 	public void setPathArcLength(double pathArcLength) {
 		this.pathArcLength = pathArcLength;
+	}
+
+	public float boatSmoothedYaw() {
+		return boatSmoothedYaw;
+	}
+
+	public void setBoatSmoothedYaw(float boatSmoothedYaw) {
+		this.boatSmoothedYaw = boatSmoothedYaw;
 	}
 }

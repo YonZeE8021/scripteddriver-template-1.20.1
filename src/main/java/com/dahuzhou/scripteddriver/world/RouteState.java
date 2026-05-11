@@ -23,6 +23,8 @@ public class RouteState extends PersistentState {
 	private final Map<String, List<Vec3d>> routes = new HashMap<>();
 	private final Map<String, Boolean> routeLoops = new HashMap<>();
 	private final Map<String, Boolean> routeNoGravity = new HashMap<>();
+	/** Per-route speed override (blocks/s); absent key means use {@link #defaultSpeedBlocksPerSecond}. */
+	private final Map<String, Double> routeSpeedOverrides = new HashMap<>();
 	private double defaultSpeedBlocksPerSecond = 4.0;
 
 	public RouteState() {
@@ -62,6 +64,9 @@ public class RouteState extends PersistentState {
 			if (routeTag.contains("noGravity")) {
 				state.routeNoGravity.put(name, routeTag.getBoolean("noGravity"));
 			}
+			if (routeTag.contains("speed")) {
+				state.routeSpeedOverrides.put(name, routeTag.getDouble("speed"));
+			}
 		}
 		return state;
 	}
@@ -84,6 +89,10 @@ public class RouteState extends PersistentState {
 			routeTag.put("points", pointsList);
 			routeTag.putBoolean("loop", routeLoops.getOrDefault(name, false));
 			routeTag.putBoolean("noGravity", routeNoGravity.getOrDefault(name, false));
+			Double speedOverride = routeSpeedOverrides.get(name);
+			if (speedOverride != null) {
+				routeTag.putDouble("speed", speedOverride);
+			}
 			routesTag.put(name, routeTag);
 		}
 		nbt.put("routes", routesTag);
@@ -97,6 +106,27 @@ public class RouteState extends PersistentState {
 	public void setDefaultSpeedBlocksPerSecond(double blocksPerSecond) {
 		this.defaultSpeedBlocksPerSecond = blocksPerSecond;
 		markDirty();
+	}
+
+	/** Effective speed for {@code spawn} / display: per-route override or global default. */
+	public double getSpeedBlocksPerSecondForRoute(String routeName) {
+		Double o = routeSpeedOverrides.get(routeName);
+		return o != null ? o : defaultSpeedBlocksPerSecond;
+	}
+
+	public void setRouteSpeedOverride(String routeName, double blocksPerSecond) {
+		routeSpeedOverrides.put(routeName, blocksPerSecond);
+		markDirty();
+	}
+
+	public void clearRouteSpeedOverride(String routeName) {
+		if (routeSpeedOverrides.remove(routeName) != null) {
+			markDirty();
+		}
+	}
+
+	public boolean hasRouteSpeedOverride(String routeName) {
+		return routeSpeedOverrides.containsKey(routeName);
 	}
 
 	public List<Vec3d> getPoints(String routeName) {
@@ -125,6 +155,7 @@ public class RouteState extends PersistentState {
 		boolean changed = routes.remove(routeName) != null;
 		changed |= routeLoops.remove(routeName) != null;
 		changed |= routeNoGravity.remove(routeName) != null;
+		changed |= routeSpeedOverrides.remove(routeName) != null;
 		if (changed) {
 			markDirty();
 		}
@@ -236,7 +267,7 @@ public class RouteState extends PersistentState {
 		markDirty();
 	}
 
-	/** Overwrites {@code toRoute}: points, loop, and no-gravity copied from {@code fromRoute}. */
+	/** Overwrites {@code toRoute}: points, loop, no-gravity, and optional speed override copied from {@code fromRoute}. */
 	public void copyRoute(String fromRoute, String toRoute) {
 		List<Vec3d> src = routes.get(fromRoute);
 		if (src == null) {
@@ -245,6 +276,12 @@ public class RouteState extends PersistentState {
 		routes.put(toRoute, new ArrayList<>(src));
 		routeLoops.put(toRoute, routeLoops.getOrDefault(fromRoute, false));
 		routeNoGravity.put(toRoute, routeNoGravity.getOrDefault(fromRoute, false));
+		Double spd = routeSpeedOverrides.get(fromRoute);
+		if (spd != null) {
+			routeSpeedOverrides.put(toRoute, spd);
+		} else {
+			routeSpeedOverrides.remove(toRoute);
+		}
 		markDirty();
 	}
 
@@ -266,6 +303,11 @@ public class RouteState extends PersistentState {
 			routeNoGravity.put(newName, routeNoGravity.remove(oldName));
 		} else {
 			routeNoGravity.remove(newName);
+		}
+		if (routeSpeedOverrides.containsKey(oldName)) {
+			routeSpeedOverrides.put(newName, routeSpeedOverrides.remove(oldName));
+		} else {
+			routeSpeedOverrides.remove(newName);
 		}
 		markDirty();
 	}

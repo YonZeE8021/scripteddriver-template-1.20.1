@@ -93,7 +93,7 @@ public final class ScriptedDriverCommands {
 	/**
 	 * 假玩家 {@link GameProfile} 名须 ≤16 字符（{@code PlayerListS2CPacket} 协议限制）；勿用 MOD_ID + "_skin"（会超长）。
 	 */
-	private static final String FAKE_PASSENGER_PROFILE_NAME = "SDDrvSkin";
+	private static final String FAKE_PASSENGER_PROFILE_NAME = "Driver";
 
 	private ScriptedDriverCommands() {
 	}
@@ -189,8 +189,17 @@ public final class ScriptedDriverCommands {
 				.then(literal("speed")
 						.then(literal("set")
 								.then(argument("blocksPerSecond", DoubleArgumentType.doubleArg(0.01, 128.0))
-										.executes(ctx -> speedSet(ctx.getSource(),
-												DoubleArgumentType.getDouble(ctx, "blocksPerSecond"))))))
+										.executes(ctx -> speedSetGlobal(ctx.getSource(),
+												DoubleArgumentType.getDouble(ctx, "blocksPerSecond"))))
+								.then(argument("route", StringArgumentType.string())
+										.then(argument("blocksPerSecond", DoubleArgumentType.doubleArg(0.01, 128.0))
+												.executes(ctx -> speedSetRoute(ctx.getSource(),
+														StringArgumentType.getString(ctx, "route"),
+														DoubleArgumentType.getDouble(ctx, "blocksPerSecond"))))))
+						.then(literal("clear")
+								.then(argument("route", StringArgumentType.string())
+										.executes(ctx -> speedClearRoute(ctx.getSource(),
+												StringArgumentType.getString(ctx, "route"))))))
 				.then(literal("spawn")
 						.then(argument("route", StringArgumentType.string())
 								.executes(ctx -> spawn(ctx.getSource(),
@@ -305,7 +314,9 @@ public final class ScriptedDriverCommands {
 		for (String n : names) {
 			String line = " - " + n + " (" + state.getPointCount(n) + " 点)"
 					+ (state.getLoop(n) ? " [循环]" : "")
-					+ (state.getNoGravity(n) ? " [无重力]" : "");
+					+ (state.getNoGravity(n) ? " [无重力]" : "")
+					+ "；速度 " + state.getSpeedBlocksPerSecondForRoute(n) + " 格/秒"
+					+ (state.hasRouteSpeedOverride(n) ? " [专属]" : "");
 			source.sendFeedback(() -> Text.literal(line), false);
 		}
 		return names.size();
@@ -391,7 +402,7 @@ public final class ScriptedDriverCommands {
 		}
 		state.copyRoute(from, to);
 		notifyRoutePreviewIfNeeded(source, to);
-		source.sendFeedback(() -> Text.literal("已复制线路 \"" + from + "\" → \"" + to + "\"（点列、循环、无重力）"), true);
+		source.sendFeedback(() -> Text.literal("已复制线路 \"" + from + "\" → \"" + to + "\"（点列、循环、无重力、速度）"), true);
 		return 1;
 	}
 
@@ -437,7 +448,9 @@ public final class ScriptedDriverCommands {
 		}
 		int n = state.getPointCount(name);
 		source.sendFeedback(() -> Text.literal("线路 \"" + name + "\"：" + n + " 点；循环=" + state.getLoop(name)
-				+ "；无重力=" + state.getNoGravity(name)), false);
+				+ "；无重力=" + state.getNoGravity(name)
+				+ "；速度=" + state.getSpeedBlocksPerSecondForRoute(name) + " 方块/秒"
+				+ (state.hasRouteSpeedOverride(name) ? "（专属）" : "（全局默认）")), false);
 		if (n == 0) {
 			return 0;
 		}
@@ -504,10 +517,39 @@ public final class ScriptedDriverCommands {
 		return pts.size();
 	}
 
-	private static int speedSet(ServerCommandSource source, double blocksPerSecond) {
+	private static int speedSetGlobal(ServerCommandSource source, double blocksPerSecond) {
 		RouteState state = routes(source);
 		state.setDefaultSpeedBlocksPerSecond(blocksPerSecond);
 		source.sendFeedback(() -> Text.literal("默认速度已设为 " + blocksPerSecond + " 方块/秒"), true);
+		return 1;
+	}
+
+	private static int speedSetRoute(ServerCommandSource source, String routeName, double blocksPerSecond)
+			throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(routeName)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		state.setRouteSpeedOverride(routeName, blocksPerSecond);
+		double def = state.getDefaultSpeedBlocksPerSecond();
+		source.sendFeedback(() -> Text.literal("线路 \"" + routeName + "\" 专属速度已设为 " + blocksPerSecond
+				+ " 方块/秒（全局默认 " + def + " 方块/秒）"), true);
+		return 1;
+	}
+
+	private static int speedClearRoute(ServerCommandSource source, String routeName) throws CommandSyntaxException {
+		RouteState state = routes(source);
+		if (!state.routeExists(routeName)) {
+			throw UNKNOWN_ROUTE.create();
+		}
+		if (!state.hasRouteSpeedOverride(routeName)) {
+			source.sendFeedback(() -> Text.literal("线路 \"" + routeName + "\" 未设置专属速度，已跟随全局默认 "
+					+ state.getDefaultSpeedBlocksPerSecond() + " 方块/秒"), false);
+			return 0;
+		}
+		state.clearRouteSpeedOverride(routeName);
+		source.sendFeedback(() -> Text.literal("已清除线路 \"" + routeName + "\" 的专属速度，将使用全局默认 "
+				+ state.getDefaultSpeedBlocksPerSecond() + " 方块/秒"), true);
 		return 1;
 	}
 
@@ -640,7 +682,7 @@ public final class ScriptedDriverCommands {
 			}
 		}
 
-		double speed = state.getDefaultSpeedBlocksPerSecond();
+		double speed = state.getSpeedBlocksPerSecondForRoute(routeName);
 		float pullerStepBefore = entity.getStepHeight();
 		DriverSession newSession = DriverSessionRegistry.get().registerNewSession(
 				world,

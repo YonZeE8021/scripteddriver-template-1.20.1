@@ -15,10 +15,18 @@ import org.jetbrains.annotations.Nullable;
  * Server-side fake player used as a mount passenger with a real {@link GameProfile} (skin syncs to vanilla clients).
  * Uses {@link GameMode#CREATIVE} (not spectator): as first boat passenger, spectator breaks vanilla boat velocity logic
  * and can cancel scripted motion from {@link com.dahuzhou.scripteddriver.driver.DriverManager}.
+ * <p>
+ * {@link #allowsServerListing()} is false so the vanilla player list packet marks this player as not listed, which
+ * hides in-game TAB entries and the usual join/leave overlay for other clients (same idea as Carpet fake players).
  */
 public final class ScriptedDriverFakePlayer extends ServerPlayerEntity {
 	public ScriptedDriverFakePlayer(MinecraftServer server, ServerWorld world, GameProfile profile) {
 		super(server, world, profile);
+	}
+
+	@Override
+	public boolean allowsServerListing() {
+		return false;
 	}
 
 	@Override

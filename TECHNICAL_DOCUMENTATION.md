@@ -293,7 +293,7 @@ flowchart TB
 - 思路参考 Carpet 等模组：使用 **`FakeClientConnection`**（反射写入 **`EmbeddedChannel`**）+ **`PlayerManager.onPlayerConnect`**，使实体作为 **已连接玩家** 进入世界，从而 **原版客户端** 能正确同步玩家模型与皮肤（无需自定义实体类型或自定义 profile 包）。
 - **`joinWorldAndMount`**：`GameMode.CREATIVE`（**不用旁观**：假人经排序常占船 **首位乘客**，旁观会导致原版船 tick 抵消脚本速度）、`abilities.flying = false` 并 **`sendAbilitiesUpdate`**、无敌、静音、不显示名称，然后 **`startRiding(vehicle, true)`**；若失败则 **`PlayerManager.remove`** 并返回 false。
 - **`tick`**：骑乘且载具处于脚本驾驶时，将 **yaw / bodyYaw / headYaw / pitch** 与 **`prev*`** 对齐载具，避免假人头部固定看向一处。
-- **`GameProfile` 名长度**：协议中玩家名 **最多 16 字符**；假人必须使用短占位名（如 `SDDrvSkin`），**不得**使用 `modid + "_skin"` 等超长字符串，否则编码 **`PlayerListS2CPacket`** 会失败并踢断客户端。
+- **`GameProfile` 名长度**：协议中玩家名 **最多 16 字符**；假人必须使用短占位名（如 `Driver`），**不得**使用 `modid + "_skin"` 等超长字符串，否则编码 **`PlayerListS2CPacket`** 会失败并踢断客户端。
 - **UUID**：假人实体使用 **独立随机 UUID**，与第三参数皮肤 UUID **分离**，以便第三参数与当前在线玩家相同时也能正常加入玩家列表。
 - **注意**：假人会出现在 **玩家列表（TAB）** 与在线统计中，行为与常见“假人”模组一致；若需隐藏需另行 mixin（未包含在本模板中）。
 

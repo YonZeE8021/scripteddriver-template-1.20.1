@@ -2,6 +2,7 @@ package com.dahuzhou.scripteddriver.mixin;
 
 import com.dahuzhou.scripteddriver.client.ClientBoatScriptedTracker;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.entity.RideSkinPassengerOrdering;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.vehicle.AbstractMinecartEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
@@ -35,6 +36,7 @@ public class EntityMixin {
 			return;
 		}
 		if (self instanceof BoatEntity || self instanceof AbstractMinecartEntity) {
+			RideSkinPassengerOrdering.tickVehicleIfNeeded(self);
 			return;
 		}
 		DriverManager.get().applySteering(self);

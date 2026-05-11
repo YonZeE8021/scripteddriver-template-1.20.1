@@ -1,6 +1,7 @@
 package com.dahuzhou.scripteddriver.command;
 
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.entity.RideSkinPassengerEntity;
 import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
 import com.dahuzhou.scripteddriver.world.RouteState;
 import com.dahuzhou.scripteddriver.world.RouteState.NearestWaypointResult;
@@ -13,6 +14,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.command.argument.IdentifierArgumentType;
+import net.minecraft.command.argument.UuidArgumentType;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.mob.MobEntity;
@@ -26,9 +28,12 @@ import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import org.jetbrains.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 
 import static net.minecraft.server.command.CommandManager.argument;
 import static net.minecraft.server.command.CommandManager.literal;
@@ -43,6 +48,8 @@ public final class ScriptedDriverCommands {
 			Text.literal("未知实体类型"));
 	private static final SimpleCommandExceptionType SPAWN_FAILED = new SimpleCommandExceptionType(
 			Text.literal("无法生成实体"));
+	private static final SimpleCommandExceptionType NOT_RIDEABLE = new SimpleCommandExceptionType(
+			Text.literal("无法在该载具上挂载皮肤假人（实体不可被乘坐、拒绝乘客或已满座等）"));
 	private static final SimpleCommandExceptionType INDEX_OUT_OF_RANGE = new SimpleCommandExceptionType(
 			Text.literal("路径点序号超出范围（须为有效正整数）"));
 	private static final SimpleCommandExceptionType ROUTE_NAME_EXISTS = new SimpleCommandExceptionType(
@@ -144,11 +151,18 @@ public final class ScriptedDriverCommands {
 						.then(argument("route", StringArgumentType.string())
 								.executes(ctx -> spawn(ctx.getSource(),
 										StringArgumentType.getString(ctx, "route"),
-										DEFAULT_ENTITY))
+										DEFAULT_ENTITY,
+										null))
 								.then(argument("entity", IdentifierArgumentType.identifier())
 										.executes(ctx -> spawn(ctx.getSource(),
 												StringArgumentType.getString(ctx, "route"),
-												IdentifierArgumentType.getIdentifier(ctx, "entity")))))));
+												IdentifierArgumentType.getIdentifier(ctx, "entity"),
+												null))
+										.then(argument("playerUUID", UuidArgumentType.uuid())
+												.executes(ctx -> spawn(ctx.getSource(),
+														StringArgumentType.getString(ctx, "route"),
+														IdentifierArgumentType.getIdentifier(ctx, "entity"),
+														UuidArgumentType.getUuid(ctx, "playerUUID"))))))));
 	}
 
 	private static RouteState routes(ServerCommandSource source) {
@@ -407,7 +421,8 @@ public final class ScriptedDriverCommands {
 		return 1;
 	}
 
-	private static int spawn(ServerCommandSource source, String routeName, Identifier entityId)
+	private static int spawn(ServerCommandSource source, String routeName, Identifier entityId,
+			@Nullable UUID skinPlayerUuid)
 			throws CommandSyntaxException {
 		RouteState state = routes(source);
 		if (!state.routeExists(routeName)) {
@@ -446,6 +461,12 @@ public final class ScriptedDriverCommands {
 		if (!world.spawnEntity(entity)) {
 			throw SPAWN_FAILED.create();
 		}
+		if (skinPlayerUuid != null) {
+			if (!RideSkinPassengerEntity.spawnAndMountFirstSeat(world, entity, skinPlayerUuid)) {
+				entity.discard();
+				throw NOT_RIDEABLE.create();
+			}
+		}
 		// 不用 setAiDisabled：会使 canMoveVoluntarily 为 false，原版 tickMovement 会削弱/打乱脚本速度。
 		// 清空行为树与寻路即可去掉乱走、乱转头，且不影响 Velocity / travel。
 		if (entity instanceof MobEntity mob) {
@@ -458,7 +479,8 @@ public final class ScriptedDriverCommands {
 		// 立即对齐速度与 boatYaw，避免首帧到首次 END_WORLD_TICK 之间朝向与插值目标不一致（船尤其明显）
 		DriverManager.get().applySteering(entity);
 		source.sendFeedback(() -> Text.literal("已生成 " + entityId + " 并沿线路 \"" + routeName + "\" 行驶（速度 "
-				+ speed + " 方块/秒）"), true);
+				+ speed + " 方块/秒）"
+				+ (skinPlayerUuid != null ? "，已挂载皮肤假人" : "")), true);
 		return 1;
 	}
 

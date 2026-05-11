@@ -3,7 +3,7 @@
 	"id": "scripteddriver",
 	"version": "${version}",
 	"name": "ScriptedDriver",
-	"description": "命名路径点与 /scripteddriver spawn：生成无重力无敌实体并以速度向量沿路径行驶。",
+	"description": "命名路径点与 /scripteddriver spawn：生成无重力无敌实体并以速度向量沿路径行驶；客户端含线路预览与脚本船插值优化。",
 	"authors": [
 		"Me!"
 	],
@@ -13,8 +13,11 @@
 	},
 	"license": "CC0-1.0",
 	"icon": "assets/scripteddriver/icon.png",
-	"environment": "server",
+	"environment": "*",
 	"entrypoints": {
+		"client": [
+			"com.dahuzhou.scripteddriver.client.ScriptedDriverClient"
+		],
 		"main": [
 			"com.dahuzhou.scripteddriver.ScriptedDriver"
 		],

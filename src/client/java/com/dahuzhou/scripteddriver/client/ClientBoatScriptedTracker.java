@@ -1,6 +1,6 @@
 package com.dahuzhou.scripteddriver.client;
 
-import com.dahuzhou.scripteddriver.mixin.client.BoatEntityAccessor;
+import com.dahuzhou.scripteddriver.mixin.BoatEntityAccessor;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.vehicle.BoatEntity;

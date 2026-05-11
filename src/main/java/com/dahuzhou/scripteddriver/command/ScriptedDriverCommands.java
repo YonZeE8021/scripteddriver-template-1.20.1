@@ -507,7 +507,7 @@ public final class ScriptedDriverCommands {
 		}
 		if (source.getEntity() instanceof ServerPlayerEntity player) {
 			if (!ScriptedDriverPlayNetworking.canReceive(player, RoutePreviewPackets.ROUTE_PREVIEW_S2C)) {
-				source.sendError(Text.literal("世界内线路预览需要在本机安装可选客户端模组 scripteddriver-client。"));
+				source.sendError(Text.literal("世界内线路预览需要在本机安装 ScriptedDriver 模组（与服务端同版本，含客户端入口）。"));
 				return 0;
 			}
 			boolean nowOn = RoutePreviewWatchers.toggle(player, name, state);

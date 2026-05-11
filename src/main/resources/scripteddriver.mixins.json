@@ -13,6 +13,10 @@
 		"LivingEntityMixin",
 		"AbstractHorseEntityMixin"
 	],
+	"client": [
+		"client.BoatEntityClientMixin",
+		"client.EntityClientMixin"
+	],
 	"injectors": {
 		"defaultRequire": 1
 	},

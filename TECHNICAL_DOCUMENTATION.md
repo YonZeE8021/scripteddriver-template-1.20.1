@@ -31,7 +31,7 @@
 
 - 在 **主世界（Overworld）** 持久化存储多条 **命名线路**，每条线路为三维路径点序列（`Vec3d` 列表）。
 - 通过 **`/scripteddriver spawn`** 在指定线路起点生成任意注册实体类型（默认船），使其以可配置的 **方块/秒** 速度沿平滑路径行驶；实体 **无敌**，并可选用线路级 **无重力 / 循环** 等行为。
-- 针对 **船** 与 **矿车**：通过 **Mixin** 与 **`DriverManager`** 与原版运动逻辑协作（脚本船在 **`BoatEntity#updateVelocity` 开头** **取消**原版实现并 **`applySteering`**，避免首位 **`ServerPlayer`** 乘客走原版分支把水平速度清零导致船完全静止）。
+- 针对 **船** 与 **矿车**：通过 **Mixin** 与 **`DriverManager`** 与原版运动逻辑协作（脚本船跑 **完整** **`BoatEntity#updateVelocity`**，再在 **`BoatEntity.tick` 内紧跟 `updateVelocity()` 返回之后** **`applySteering`**，兼顾原版竖直物理并在位移积分前覆盖水平脚本速度；首位 **`ServerPlayer`** 驾驶位同理）。
 - 可选第三参数 **`playerUUID`**：在可挂载的载具上加入 **`ScriptedDriverFakePlayer`**（继承 **`ServerPlayerEntity`** 的假玩家，皮肤走原版玩家同步，**原版客户端可见**），并通过 **`RideSkinPassengerOrdering`** 调整 **`Entity.passengerList`**，保证 **假人占首位、真人玩家占第二位**。
 - **路径预览**：仅当玩家安装了可选客户端模组 **`scripteddriver_client`** 时，服务端才下发点列并在世界中绘制彩色预览；未安装则命令会提示安装说明（见 §8、`ServerPlayNetworking.canSend` 门控）。
 
@@ -203,12 +203,12 @@ flowchart TB
 
 #### 船：脚本速度应用时机
 
-- [`BoatEntityMixin`](../src/main/java/com/dahuzhou/scripteddriver/mixin/BoatEntityMixin.java) 在 **`BoatEntity.updateVelocity` HEAD**（**`cancellable`**）对脚本船 **`ci.cancel()`** 并 **`applySteering`**，完全跳过原版 **`updateVelocity`**（含假玩家驾驶位时的清零逻辑）。仅在 TAIL 补速度仍可能被方法内其它写入抵消。
+- [`BoatEntityMixin`](../src/main/java/com/dahuzhou/scripteddriver/mixin/BoatEntityMixin.java) 在 **`BoatEntity.tick`** 中对 **`updateVelocity()`** 的 **`INVOKE … AFTER`** 调用 **`applySteering`**：先执行完整原版 **`updateVelocity`**（浮力、摩擦、乘客分支），再写入脚本速度，供本 tick 后续位移使用。**勿**再对同一船在同一 tick 注册 **`END_WORLD_TICK`** 二次 **`applySteering`**（会双倍推进 **`pathArcLength`**）。历史版本曾仅用 **`ServerTickEvents.END_WORLD_TICK`**，对驾驶位玩家/假人顺序不够稳，故改为 tick 内 **`updateVelocity` 之后**单点注入。
 
 #### 公开方法（节选）
 
 - **`start(ServerWorld, Entity, routeName, speed)`**：写入 `ActiveDriver`、提升 `stepHeight`（脚本过坎）、对船 **`BoatDriverSyncSender.broadcast(..., true)`**。
-- **`applySteering(Entity)`**：单帧路径跟随与速度/朝向应用（船在 **`BoatEntityMixin` `updateVelocity` HEAD**（取消原版后）调用；矿车等在 **`EntityMixin` tick TAIL** 调用）。
+- **`applySteering(Entity)`**：单帧路径跟随与速度/朝向应用（船在 **`BoatEntityMixin`** 的 **`tick`** 中，于 **`updateVelocity()`** 的 **`INVOKE … AFTER`** 调用；矿车等在 **`EntityMixin` tick TAIL** 调用）。
 - **`remove` / `endDriving`**：移除驱动、还原 stepHeight、广播船 scripted=false。
 - **`isDriven(Entity)`**：UUID 是否在活跃表中。
 
@@ -350,7 +350,7 @@ flowchart TB
 | Mixin | 目标 | 作用 |
 |-------|------|------|
 | **`EntityMixin`** | `Entity` | **`tick` TAIL**：脚本船/矿车调用 **`RideSkinPassengerOrdering`**；其它脚本实体 **`applySteering`** |
-| **`BoatEntityMixin`** | `BoatEntity` | **仅服务端脚本驾驶**：**tick HEAD** 清零 **`yawVelocity`**；**`updateVelocity` 前** 有速度则 **`setPaddleMovings(true,true)`**；**`updateVelocity` HEAD** **`cancel` + `applySteering`**；**tick TAIL** 清零 **`yawVelocity`**、**`setInputs(false,...)`** |
+| **`BoatEntityMixin`** | `BoatEntity` | **仅服务端脚本驾驶**：**tick HEAD** 清零 **`yawVelocity`**；**`updateVelocity` 前** 桨动画；**`updateVelocity()` INVOKE AFTER** **`applySteering`**；**tick TAIL** 清零 **`yawVelocity`**、**`setInputs(false,...)`** |
 | **`AbstractMinecartEntityMixin`** | `AbstractMinecartEntity` | **tick TAIL**：`isDriven` 则 **`applySteering`** |
 | **`BoatEntityAccessor`** | `BoatEntity` | 读写 **`boatYaw` / `boatPitch`**（供 `DriverManager` 写服务端船朝向） |
 | **`EntityPassengersAccessor`** | `Entity` | 读写 **`passengerList`**（`ImmutableList<Entity>`） |
@@ -386,10 +386,10 @@ flowchart TB
 
 理解以下顺序有助于调试“首帧错位”“船被乘客改写速度”等问题：
 
-1. 实体 **`tick()`**（含 **`BoatEntity.tick`**）：服务端在 **`updateVelocity` 前** 打开桨动画（若有速度）；**`updateVelocity` HEAD** 对脚本船取消原版并 **`applySteering`**；**`tick` TAIL** 清零输入；客户端（若安装 **`scripteddriver_client`**）对标记 UUID 的船做输入/偏航角清零。
+1. 实体 **`tick()`**（含 **`BoatEntity.tick`**）：服务端 **`updateVelocity` 前** 桨动画；**完整 `updateVelocity()`** 后 **`applySteering`**；**`tick` TAIL** 清零输入；客户端（若安装 **`scripteddriver_client`**）对标记 UUID 的船做输入/偏航角清零。
 2. **`EntityMixin`** 在实体 **tick TAIL**：船/矿车只做乘客排序；非船矿 **`applySteering`**（若适用）。
 
-**生成瞬间**：`spawn` 末尾立刻调用一次 **`applySteering`**，缩短首帧到 **`BoatEntity` 下一 tick 内 `updateVelocity`**（脚本船走 HEAD 注入）之间的空窗期。
+**生成瞬间**：`spawn` 末尾立刻调用一次 **`applySteering`**，缩短首帧到 **`BoatEntity` 下一 tick 内 `updateVelocity()` 之后**再 **`applySteering`** 之间的空窗期。
 
 ---
 

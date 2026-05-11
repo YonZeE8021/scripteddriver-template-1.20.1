@@ -53,8 +53,8 @@ public final class DriverManager {
 	}
 
 	public void register() {
-		// Scripted boat motion: see {@link com.dahuzhou.scripteddriver.mixin.BoatEntityMixin}
-		// {@code updateVelocity} HEAD cancel + {@link #applySteering} (skips vanilla passenger logic).
+		// Scripted boat: {@link com.dahuzhou.scripteddriver.mixin.BoatEntityMixin} applies {@link #applySteering}
+		// in {@code tick} right after INVOKE {@code updateVelocity} (not END_WORLD_TICK, to avoid double path progress).
 	}
 
 	public boolean isDriven(Entity entity) {

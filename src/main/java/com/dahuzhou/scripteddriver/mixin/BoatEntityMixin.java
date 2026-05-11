@@ -27,6 +27,19 @@ public abstract class BoatEntityMixin {
 		}
 	}
 
+	/**
+	 * Run after full vanilla {@code updateVelocity} (buoyancy, friction, player branches) so scripted motion overwrites
+	 * before this tick's movement integration. Old builds used {@code END_WORLD_TICK} only; tick ordering made player
+	 * driver seats unreliable without an in-tick apply after {@code updateVelocity}.
+	 */
+	@Inject(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/vehicle/BoatEntity;updateVelocity()V", shift = At.Shift.AFTER))
+	private void scriptedDriver$applySteeringAfterUpdateVelocity(CallbackInfo ci) {
+		BoatEntity self = (BoatEntity) (Object) this;
+		if (!self.getWorld().isClient() && DriverManager.get().isDriven(self)) {
+			DriverManager.get().applySteering(self);
+		}
+	}
+
 	@Inject(method = "tick", at = @At("HEAD"))
 	private void scriptedDriver$tickHead(CallbackInfo ci) {
 		BoatEntity self = (BoatEntity) (Object) this;
@@ -57,21 +70,6 @@ public abstract class BoatEntityMixin {
 	private boolean scriptedDriver$neutralBack(boolean pressingBack) {
 		BoatEntity self = (BoatEntity) (Object) this;
 		return DriverManager.get().isDriven(self) ? false : pressingBack;
-	}
-
-	/**
-	 * Skip vanilla {@code updateVelocity} for scripted boats. With a {@link net.minecraft.server.network.ServerPlayerEntity}
-	 * as controlling passenger, vanilla passenger branches can zero horizontal motion; TAIL-only steering can still leave the boat
-	 * frozen. Cancelling the whole method matches the empty-boat path while {@link DriverManager#applySteering} supplies motion.
-	 */
-	@Inject(method = "updateVelocity", at = @At("HEAD"), cancellable = true)
-	private void scriptedDriver$replaceUpdateVelocityForScriptedBoat(CallbackInfo ci) {
-		BoatEntity self = (BoatEntity) (Object) this;
-		if (self.getWorld().isClient() || !DriverManager.get().isDriven(self)) {
-			return;
-		}
-		ci.cancel();
-		DriverManager.get().applySteering(self);
 	}
 
 	@Inject(method = "tick", at = @At("TAIL"))

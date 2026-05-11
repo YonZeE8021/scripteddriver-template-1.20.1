@@ -31,7 +31,7 @@
 
 - 在 **主世界（Overworld）** 持久化存储多条 **命名线路**，每条线路为三维路径点序列（`Vec3d` 列表）。
 - 通过 **`/scripteddriver spawn`** 在指定线路起点生成任意注册实体类型（默认船），使其以可配置的 **方块/秒** 速度沿平滑路径行驶；实体 **无敌**，并可选用线路级 **无重力 / 循环** 等行为。
-- 针对 **船** 与 **矿车**：通过 **Mixin** 与 **`DriverManager`** 与原版运动逻辑协作（船在 **`BoatEntity#tick` 末尾** 再次施加脚本速度，紧跟 `updateVelocity`，避免首位玩家乘客与 `BoatEntity#tick` 覆盖脚本）。
+- 针对 **船** 与 **矿车**：通过 **Mixin** 与 **`DriverManager`** 与原版运动逻辑协作（脚本船在 **`BoatEntity#updateVelocity` 开头** **取消**原版实现并 **`applySteering`**，避免首位 **`ServerPlayer`** 乘客走原版分支把水平速度清零导致船完全静止）。
 - 可选第三参数 **`playerUUID`**：在可挂载的载具上加入 **`ScriptedDriverFakePlayer`**（继承 **`ServerPlayerEntity`** 的假玩家，皮肤走原版玩家同步，**原版客户端可见**），并通过 **`RideSkinPassengerOrdering`** 调整 **`Entity.passengerList`**，保证 **假人占首位、真人玩家占第二位**。
 - **路径预览**：仅当玩家安装了可选客户端模组 **`scripteddriver_client`** 时，服务端才下发点列并在世界中绘制彩色预览；未安装则命令会提示安装说明（见 §8、`ServerPlayNetworking.canSend` 门控）。
 
@@ -203,12 +203,12 @@ flowchart TB
 
 #### 船：脚本速度应用时机
 
-- [`BoatEntityMixin`](../src/main/java/com/dahuzhou/scripteddriver/mixin/BoatEntityMixin.java) 在 **`BoatEntity.tick` TAIL**（`updateVelocity` 与 `setInputs` 之后）对脚本船调用 **`applySteering`**。假人为首位乘客时，若只在世界 tick 末尾补速度，仍可能被同一 tick 内 `BoatEntity#tick` / 乘客逻辑覆盖，故在 **本船 tick 末尾**写回。
+- [`BoatEntityMixin`](../src/main/java/com/dahuzhou/scripteddriver/mixin/BoatEntityMixin.java) 在 **`BoatEntity.updateVelocity` HEAD**（**`cancellable`**）对脚本船 **`ci.cancel()`** 并 **`applySteering`**，完全跳过原版 **`updateVelocity`**（含假玩家驾驶位时的清零逻辑）。仅在 TAIL 补速度仍可能被方法内其它写入抵消。
 
 #### 公开方法（节选）
 
 - **`start(ServerWorld, Entity, routeName, speed)`**：写入 `ActiveDriver`、提升 `stepHeight`（脚本过坎）、对船 **`BoatDriverSyncSender.broadcast(..., true)`**。
-- **`applySteering(Entity)`**：单帧路径跟随与速度/朝向应用（船在 **`BoatEntityMixin` tick TAIL** 调用；矿车等在 **`EntityMixin` tick TAIL** 调用）。
+- **`applySteering(Entity)`**：单帧路径跟随与速度/朝向应用（船在 **`BoatEntityMixin` `updateVelocity` HEAD**（取消原版后）调用；矿车等在 **`EntityMixin` tick TAIL** 调用）。
 - **`remove` / `endDriving`**：移除驱动、还原 stepHeight、广播船 scripted=false。
 - **`isDriven(Entity)`**：UUID 是否在活跃表中。
 
@@ -350,7 +350,7 @@ flowchart TB
 | Mixin | 目标 | 作用 |
 |-------|------|------|
 | **`EntityMixin`** | `Entity` | **`tick` TAIL**：脚本船/矿车调用 **`RideSkinPassengerOrdering`**；其它脚本实体 **`applySteering`** |
-| **`BoatEntityMixin`** | `BoatEntity` | **仅服务端脚本驾驶**：**tick HEAD** 清零 **`yawVelocity`**；**`setInputs`** 全 false；**`updateVelocity` 前** 有速度则 **`setPaddleMovings(true,true)`**；**tick TAIL** 清零 **`yawVelocity`**、**`setInputs(false,...)`** 并 **`DriverManager.applySteering`** |
+| **`BoatEntityMixin`** | `BoatEntity` | **仅服务端脚本驾驶**：**tick HEAD** 清零 **`yawVelocity`**；**`updateVelocity` 前** 有速度则 **`setPaddleMovings(true,true)`**；**`updateVelocity` HEAD** **`cancel` + `applySteering`**；**tick TAIL** 清零 **`yawVelocity`**、**`setInputs(false,...)`** |
 | **`AbstractMinecartEntityMixin`** | `AbstractMinecartEntity` | **tick TAIL**：`isDriven` 则 **`applySteering`** |
 | **`BoatEntityAccessor`** | `BoatEntity` | 读写 **`boatYaw` / `boatPitch`**（供 `DriverManager` 写服务端船朝向） |
 | **`EntityPassengersAccessor`** | `Entity` | 读写 **`passengerList`**（`ImmutableList<Entity>`） |
@@ -386,10 +386,10 @@ flowchart TB
 
 理解以下顺序有助于调试“首帧错位”“船被乘客改写速度”等问题：
 
-1. 实体 **`tick()`**（含 **`BoatEntity.tick`**）：服务端 Mixin 关闭输入、在 **`updateVelocity` 前** 打开桨动画（若有速度）；**`BoatEntity.tick` TAIL** 对脚本船 **`applySteering`**；客户端（若安装 **`scripteddriver_client`**）对标记 UUID 的船做输入/偏航角清零。
+1. 实体 **`tick()`**（含 **`BoatEntity.tick`**）：服务端在 **`updateVelocity` 前** 打开桨动画（若有速度）；**`updateVelocity` HEAD** 对脚本船取消原版并 **`applySteering`**；**`tick` TAIL** 清零输入；客户端（若安装 **`scripteddriver_client`**）对标记 UUID 的船做输入/偏航角清零。
 2. **`EntityMixin`** 在实体 **tick TAIL**：船/矿车只做乘客排序；非船矿 **`applySteering`**（若适用）。
 
-**生成瞬间**：`spawn` 末尾立刻调用一次 **`applySteering`**，缩短首帧到 **`BoatEntity` 下一 tick TAIL** 之间的空窗期。
+**生成瞬间**：`spawn` 末尾立刻调用一次 **`applySteering`**，缩短首帧到 **`BoatEntity` 下一 tick 内 `updateVelocity`**（脚本船走 HEAD 注入）之间的空窗期。
 
 ---
 

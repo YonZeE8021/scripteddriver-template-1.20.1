@@ -59,13 +59,27 @@ public abstract class BoatEntityMixin {
 		return DriverManager.get().isDriven(self) ? false : pressingBack;
 	}
 
+	/**
+	 * Skip vanilla {@code updateVelocity} for scripted boats. With a {@link net.minecraft.server.network.ServerPlayerEntity}
+	 * as controlling passenger, vanilla passenger branches can zero horizontal motion; TAIL-only steering can still leave the boat
+	 * frozen. Cancelling the whole method matches the empty-boat path while {@link DriverManager#applySteering} supplies motion.
+	 */
+	@Inject(method = "updateVelocity", at = @At("HEAD"), cancellable = true)
+	private void scriptedDriver$replaceUpdateVelocityForScriptedBoat(CallbackInfo ci) {
+		BoatEntity self = (BoatEntity) (Object) this;
+		if (self.getWorld().isClient() || !DriverManager.get().isDriven(self)) {
+			return;
+		}
+		ci.cancel();
+		DriverManager.get().applySteering(self);
+	}
+
 	@Inject(method = "tick", at = @At("TAIL"))
 	private void scriptedDriver$afterBoatTick(CallbackInfo ci) {
 		BoatEntity self = (BoatEntity) (Object) this;
 		if (!self.getWorld().isClient() && DriverManager.get().isDriven(self)) {
 			this.yawVelocity = 0.0f;
 			self.setInputs(false, false, false, false);
-			DriverManager.get().applySteering(self);
 		}
 	}
 }

@@ -53,9 +53,8 @@ public final class DriverManager {
 	}
 
 	public void register() {
-		// Scripted boat motion: see {@link com.dahuzhou.scripteddriver.mixin.BoatEntityMixin} tick TAIL
-		// (after {@link BoatEntity#updateVelocity}). END_WORLD_TICK alone was insufficient when a fake
-		// {@link net.minecraft.server.network.ServerPlayerEntity} is the controlling passenger.
+		// Scripted boat motion: see {@link com.dahuzhou.scripteddriver.mixin.BoatEntityMixin}
+		// {@code updateVelocity} HEAD cancel + {@link #applySteering} (skips vanilla passenger logic).
 	}
 
 	public boolean isDriven(Entity entity) {

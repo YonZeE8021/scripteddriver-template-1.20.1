@@ -1,8 +1,10 @@
 package com.dahuzhou.scripteddriver.command;
 
 import com.dahuzhou.scripteddriver.driver.DriverManager;
-import com.dahuzhou.scripteddriver.entity.RideSkinPassengerEntity;
+import com.dahuzhou.scripteddriver.fakeplayer.ScriptedDriverFakePlayer;
+import com.dahuzhou.scripteddriver.network.RoutePreviewPackets;
 import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
+import com.dahuzhou.scripteddriver.network.ScriptedDriverPlayNetworking;
 import com.dahuzhou.scripteddriver.world.RouteState;
 import com.dahuzhou.scripteddriver.world.RouteState.NearestWaypointResult;
 import com.mojang.brigadier.CommandDispatcher;
@@ -10,6 +12,8 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -49,7 +53,7 @@ public final class ScriptedDriverCommands {
 	private static final SimpleCommandExceptionType SPAWN_FAILED = new SimpleCommandExceptionType(
 			Text.literal("无法生成实体"));
 	private static final SimpleCommandExceptionType NOT_RIDEABLE = new SimpleCommandExceptionType(
-			Text.literal("无法在该载具上挂载皮肤假人（实体不可被乘坐、拒绝乘客或已满座等）"));
+			Text.literal("无法在该载具上挂载假玩家（实体不可被乘坐、拒绝乘客或已满座等）"));
 	private static final SimpleCommandExceptionType INDEX_OUT_OF_RANGE = new SimpleCommandExceptionType(
 			Text.literal("路径点序号超出范围（须为有效正整数）"));
 	private static final SimpleCommandExceptionType ROUTE_NAME_EXISTS = new SimpleCommandExceptionType(
@@ -60,8 +64,22 @@ public final class ScriptedDriverCommands {
 			Text.literal("新旧线路名不能相同"));
 	/** 与 {@link #routeInfo} 单次展示的最大点数 */
 	private static final int ROUTE_INFO_MAX_POINTS = 15;
+	/**
+	 * 假玩家 {@link GameProfile} 名须 ≤16 字符（{@code PlayerListS2CPacket} 协议限制）；勿用 MOD_ID + "_skin"（会超长）。
+	 */
+	private static final String FAKE_PASSENGER_PROFILE_NAME = "SDDrvSkin";
 
 	private ScriptedDriverCommands() {
+	}
+
+	private static GameProfile buildFakePassengerProfile(UUID skinSourceUuid, MinecraftServer server) {
+		GameProfile lookup = new GameProfile(skinSourceUuid, "_");
+		server.getSessionService().fillProfileProperties(lookup, false);
+		GameProfile result = new GameProfile(UUID.randomUUID(), FAKE_PASSENGER_PROFILE_NAME);
+		for (Property p : lookup.getProperties().get("textures")) {
+			result.getProperties().put("textures", p);
+		}
+		return result;
 	}
 
 	public static void register() {
@@ -400,6 +418,10 @@ public final class ScriptedDriverCommands {
 			throw EMPTY_ROUTE.create();
 		}
 		if (source.getEntity() instanceof ServerPlayerEntity player) {
+			if (!ScriptedDriverPlayNetworking.canReceive(player, RoutePreviewPackets.ROUTE_PREVIEW_S2C)) {
+				source.sendError(Text.literal("世界内线路预览需要在本机安装可选客户端模组 scripteddriver-client。"));
+				return 0;
+			}
 			boolean nowOn = RoutePreviewWatchers.toggle(player, name, state);
 			if (nowOn) {
 				source.sendFeedback(() -> Text.literal("已开启线路 \"" + name
@@ -462,7 +484,13 @@ public final class ScriptedDriverCommands {
 			throw SPAWN_FAILED.create();
 		}
 		if (skinPlayerUuid != null) {
-			if (!RideSkinPassengerEntity.spawnAndMountFirstSeat(world, entity, skinPlayerUuid)) {
+			MinecraftServer server = world.getServer();
+			if (server == null) {
+				entity.discard();
+				throw SPAWN_FAILED.create();
+			}
+			GameProfile passengerProfile = buildFakePassengerProfile(skinPlayerUuid, server);
+			if (!ScriptedDriverFakePlayer.joinWorldAndMount(world, entity, passengerProfile)) {
 				entity.discard();
 				throw NOT_RIDEABLE.create();
 			}
@@ -480,7 +508,7 @@ public final class ScriptedDriverCommands {
 		DriverManager.get().applySteering(entity);
 		source.sendFeedback(() -> Text.literal("已生成 " + entityId + " 并沿线路 \"" + routeName + "\" 行驶（速度 "
 				+ speed + " 方块/秒）"
-				+ (skinPlayerUuid != null ? "，已挂载皮肤假人" : "")), true);
+				+ (skinPlayerUuid != null ? "，已挂载假玩家（玩家实体）" : "")), true);
 		return 1;
 	}
 

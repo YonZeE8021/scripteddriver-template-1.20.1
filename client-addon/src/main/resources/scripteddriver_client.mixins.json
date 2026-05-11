@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"package": "com.dahuzhou.scripteddriver.mixin.client",
+	"compatibilityLevel": "JAVA_17",
+	"mixins": [
+		"BoatEntityAccessor",
+		"BoatEntityClientMixin",
+		"EntityClientMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

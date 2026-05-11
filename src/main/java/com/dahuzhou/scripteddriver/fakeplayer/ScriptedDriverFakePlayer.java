@@ -1,0 +1,49 @@
+package com.dahuzhou.scripteddriver.fakeplayer;
+
+import com.dahuzhou.scripteddriver.ScriptedDriver;
+import com.mojang.authlib.GameProfile;
+import net.minecraft.entity.Entity;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.world.GameMode;
+
+/**
+ * Server-side fake player used as a mount passenger with a real {@link GameProfile} (skin syncs to vanilla clients).
+ * Uses {@link GameMode#CREATIVE} (not spectator): as first boat passenger, spectator breaks vanilla boat velocity logic
+ * and can cancel scripted motion from {@link com.dahuzhou.scripteddriver.driver.DriverManager}.
+ */
+public final class ScriptedDriverFakePlayer extends ServerPlayerEntity {
+	public ScriptedDriverFakePlayer(MinecraftServer server, ServerWorld world, GameProfile profile) {
+		super(server, world, profile);
+	}
+
+	public static ScriptedDriverFakePlayer create(MinecraftServer server, ServerWorld world, GameProfile profile) {
+		return new ScriptedDriverFakePlayer(server, world, profile);
+	}
+
+	/**
+	 * Joins the world as a connected player, mounts {@code vehicle} as passenger (creative, not flying, invulnerable).
+	 *
+	 * @return false if mount failed (caller should discard {@code vehicle} if appropriate)
+	 */
+	public static boolean joinWorldAndMount(ServerWorld world, Entity vehicle, GameProfile profile) {
+		MinecraftServer server = world.getServer();
+		ScriptedDriverFakePlayer player = create(server, world, profile);
+		FakeClientConnection connection = new FakeClientConnection();
+		server.getPlayerManager().onPlayerConnect(connection, player);
+		player.teleport(world, vehicle.getX(), vehicle.getY(), vehicle.getZ(), vehicle.getYaw(), vehicle.getPitch());
+		player.changeGameMode(GameMode.CREATIVE);
+		player.getAbilities().flying = false;
+		player.sendAbilitiesUpdate();
+		player.setInvulnerable(true);
+		player.setSilent(true);
+		player.setCustomNameVisible(false);
+		if (!player.startRiding(vehicle, true)) {
+			ScriptedDriver.LOGGER.warn("Fake player failed to mount vehicle {}", vehicle.getUuid());
+			server.getPlayerManager().remove(player);
+			return false;
+		}
+		return true;
+	}
+}

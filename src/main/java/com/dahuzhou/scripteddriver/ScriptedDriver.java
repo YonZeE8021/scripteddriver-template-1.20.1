@@ -2,7 +2,6 @@ package com.dahuzhou.scripteddriver;
 
 import com.dahuzhou.scripteddriver.command.ScriptedDriverCommands;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
-import com.dahuzhou.scripteddriver.entity.ModEntities;
 import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
 import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
 import net.fabricmc.api.ModInitializer;
@@ -22,7 +21,6 @@ public class ScriptedDriver implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
-		ModEntities.register();
 		DriverManager.get().register();
 		ScriptedDriverCommands.register();
 		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->

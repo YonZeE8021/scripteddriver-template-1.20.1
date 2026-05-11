@@ -14,6 +14,9 @@ public final class BoatDriverSyncSender {
 
 	public static void broadcast(ServerWorld world, UUID boatUuid, boolean scripted) {
 		for (ServerPlayerEntity player : world.getPlayers()) {
+			if (!ScriptedDriverPlayNetworking.canReceive(player, BoatDriverPackets.BOAT_SCRIPTED_S2C)) {
+				continue;
+			}
 			PacketByteBuf buf = PacketByteBufs.create();
 			buf.writeUuid(boatUuid);
 			buf.writeBoolean(scripted);

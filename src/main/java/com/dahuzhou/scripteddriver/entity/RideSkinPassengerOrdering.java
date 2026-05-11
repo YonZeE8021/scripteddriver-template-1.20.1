@@ -2,6 +2,7 @@ package com.dahuzhou.scripteddriver.entity;
 
 import com.dahuzhou.scripteddriver.ScriptedDriver;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
+import com.dahuzhou.scripteddriver.fakeplayer.ScriptedDriverFakePlayer;
 import com.dahuzhou.scripteddriver.mixin.EntityPassengersAccessor;
 import com.google.common.collect.ImmutableList;
 import net.minecraft.entity.Entity;
@@ -14,8 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 保证脚本载具上 {@link RideSkinPassengerEntity} 始终在乘客列表首位，真玩家为后续位。
- * 优先原位改 {@link Entity} 内部乘客列表，避免 stopRiding/startRiding 与原版抢顺序导致抖动。
+ * Keeps {@link ScriptedDriverFakePlayer} first in the passenger list and real players after, so driver seat order stays correct.
  */
 public final class RideSkinPassengerOrdering {
 	private RideSkinPassengerOrdering() {
@@ -30,10 +30,10 @@ public final class RideSkinPassengerOrdering {
 			return;
 		}
 		List<Entity> passengers = new ArrayList<>(vehicle.getPassengerList());
-		RideSkinPassengerEntity dummy = null;
+		ScriptedDriverFakePlayer dummy = null;
 		List<ServerPlayerEntity> players = new ArrayList<>();
 		for (Entity p : passengers) {
-			if (p instanceof RideSkinPassengerEntity r) {
+			if (p instanceof ScriptedDriverFakePlayer r) {
 				dummy = r;
 			} else if (p instanceof ServerPlayerEntity sp) {
 				players.add(sp);
@@ -62,7 +62,7 @@ public final class RideSkinPassengerOrdering {
 	}
 
 	private static void remountByStopRiding(Entity vehicle, List<Entity> passengers,
-			RideSkinPassengerEntity dummy, List<ServerPlayerEntity> players) {
+			ScriptedDriverFakePlayer dummy, List<ServerPlayerEntity> players) {
 		List<Entity> others = new ArrayList<>();
 		for (Entity p : passengers) {
 			if (p != dummy && !players.contains(p)) {

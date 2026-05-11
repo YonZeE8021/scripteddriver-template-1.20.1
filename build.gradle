@@ -6,6 +6,10 @@ plugins {
 version = project.mod_version
 group = project.maven_group
 
+base {
+	archivesName = 'scripteddriver'
+}
+
 repositories {
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
@@ -28,7 +32,9 @@ dependencies {
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-	
+
+	// Dev client: optional UI/network helpers from client-addon (not published as a dependency of the server jar).
+	modLocalRuntime project(':client-addon')
 }
 
 processResources {
@@ -78,4 +84,8 @@ publishing {
 		// The repositories here will be used for publishing your artifact, not for
 		// retrieving dependencies.
 	}
+}
+
+tasks.named('assemble').configure {
+	dependsOn(':client-addon:remapJar')
 }

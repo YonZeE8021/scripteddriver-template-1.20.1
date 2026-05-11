@@ -16,6 +16,9 @@ public final class RoutePreviewSender {
 	 * @param loopWhenActive when {@code active}, whether the route is closed (last→first segment in preview)
 	 */
 	public static void sendPreview(ServerPlayerEntity player, boolean active, List<Vec3d> points, boolean loopWhenActive) {
+		if (!ScriptedDriverPlayNetworking.canReceive(player, RoutePreviewPackets.ROUTE_PREVIEW_S2C)) {
+			return;
+		}
 		PacketByteBuf buf = PacketByteBufs.create();
 		buf.writeBoolean(active);
 		if (active) {

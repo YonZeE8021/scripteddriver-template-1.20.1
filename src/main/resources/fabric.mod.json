@@ -13,11 +13,8 @@
 	},
 	"license": "CC0-1.0",
 	"icon": "assets/scripteddriver/icon.png",
-	"environment": "*",
+	"environment": "server",
 	"entrypoints": {
-		"client": [
-			"com.dahuzhou.scripteddriver.client.ScriptedDriverClient"
-		],
 		"main": [
 			"com.dahuzhou.scripteddriver.ScriptedDriver"
 		],

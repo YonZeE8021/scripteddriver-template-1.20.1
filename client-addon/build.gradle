@@ -20,7 +20,8 @@ dependencies {
 sourceSets {
 	main {
 		java {
-			srcDir rootProject.file('src/main/java/com/dahuzhou/scripteddriver/path')
+			srcDir rootProject.file('src/main/java')
+			include 'com/dahuzhou/scripteddriver/path/**'
 		}
 	}
 }
@@ -51,4 +52,18 @@ jar {
 
 tasks.named('remapJar', net.fabricmc.loom.task.RemapJarTask).configure {
 	archiveBaseName = 'scripteddriver-client'
+}
+
+// Root mod and client-addon both use Loom and default to the same `run/` dir. A bare `./gradlew runServer`
+// would execute runServer in every subproject and start two JVMs → log / .fabric file locks on Windows.
+// Opt-in: `./gradlew -p client-addon runClient -Pscripteddriver.enableClientAddonRuns=true`
+def scripteddriverAllowAddonRuns = providers.gradleProperty('scripteddriver.enableClientAddonRuns')
+		.map { it.equalsIgnoreCase('true') }
+		.getOrElse(false)
+afterEvaluate {
+	if (!scripteddriverAllowAddonRuns) {
+		tasks.matching { it.name == 'runServer' || it.name == 'runClient' }.configureEach { t ->
+			t.enabled = false
+		}
+	}
 }

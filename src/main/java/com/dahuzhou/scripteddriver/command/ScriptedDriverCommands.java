@@ -1,5 +1,6 @@
 package com.dahuzhou.scripteddriver.command;
 
+import com.dahuzhou.scripteddriver.compat.NiftyCartsCompat;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
 import com.dahuzhou.scripteddriver.fakeplayer.ScriptedDriverFakePlayer;
 import com.dahuzhou.scripteddriver.network.RoutePreviewPackets;
@@ -37,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import static net.minecraft.server.command.CommandManager.argument;
@@ -62,8 +64,18 @@ public final class ScriptedDriverCommands {
 			Text.literal("该线路没有可删除的路径点"));
 	private static final SimpleCommandExceptionType SAME_ROUTE_NAME = new SimpleCommandExceptionType(
 			Text.literal("新旧线路名不能相同"));
+	private static final SimpleCommandExceptionType NIFTY_UNAVAILABLE = new SimpleCommandExceptionType(
+			Text.literal("需要安装 Nifty Carts（niftycarts），且版本须与本模组兼容"));
+	private static final SimpleCommandExceptionType NOT_NIFTY_DRAWN_CART = new SimpleCommandExceptionType(
+			Text.literal("该实体类型不是 Nifty Carts 可牵引车厢（须为 wagon、animal_cart、supply_cart 等对应实体）"));
+	private static final SimpleCommandExceptionType INVALID_NIFTY_WOOD = new SimpleCommandExceptionType(
+			Text.literal("无效的木种（如 oak、dark_oak、birch）"));
+	private static final SimpleCommandExceptionType NIFTY_ATTACH_FAILED = new SimpleCommandExceptionType(
+			Text.literal("车厢无法挂接到牵引实体（请确认马已驯服且可装鞍，或检查 Nifty pullEntities 配置）"));
 	/** 与 {@link #routeInfo} 单次展示的最大点数 */
 	private static final int ROUTE_INFO_MAX_POINTS = 15;
+	/** Nifty 车厢生成在路径朝向的反方向偏移（方块）。 */
+	private static final double NIFTY_CART_SPAWN_BACK_BLOCKS = 2.5;
 	/**
 	 * 假玩家 {@link GameProfile} 名须 ≤16 字符（{@code PlayerListS2CPacket} 协议限制）；勿用 MOD_ID + "_skin"（会超长）。
 	 */
@@ -170,17 +182,51 @@ public final class ScriptedDriverCommands {
 								.executes(ctx -> spawn(ctx.getSource(),
 										StringArgumentType.getString(ctx, "route"),
 										DEFAULT_ENTITY,
+										null,
+										null,
 										null))
 								.then(argument("entity", IdentifierArgumentType.identifier())
 										.executes(ctx -> spawn(ctx.getSource(),
 												StringArgumentType.getString(ctx, "route"),
 												IdentifierArgumentType.getIdentifier(ctx, "entity"),
+												null,
+												null,
 												null))
 										.then(argument("playerUUID", UuidArgumentType.uuid())
 												.executes(ctx -> spawn(ctx.getSource(),
 														StringArgumentType.getString(ctx, "route"),
 														IdentifierArgumentType.getIdentifier(ctx, "entity"),
-														UuidArgumentType.getUuid(ctx, "playerUUID"))))))));
+														UuidArgumentType.getUuid(ctx, "playerUUID"),
+														null,
+														null))
+												.then(argument("cart", IdentifierArgumentType.identifier())
+														.executes(ctx -> spawn(ctx.getSource(),
+																StringArgumentType.getString(ctx, "route"),
+																IdentifierArgumentType.getIdentifier(ctx, "entity"),
+																UuidArgumentType.getUuid(ctx, "playerUUID"),
+																IdentifierArgumentType.getIdentifier(ctx, "cart"),
+																null))
+														.then(argument("wood", StringArgumentType.word())
+																.executes(ctx -> spawn(ctx.getSource(),
+																		StringArgumentType.getString(ctx, "route"),
+																		IdentifierArgumentType.getIdentifier(ctx, "entity"),
+																		UuidArgumentType.getUuid(ctx, "playerUUID"),
+																		IdentifierArgumentType.getIdentifier(ctx, "cart"),
+																		StringArgumentType.getString(ctx, "wood"))))))
+										.then(argument("cart", IdentifierArgumentType.identifier())
+												.executes(ctx -> spawn(ctx.getSource(),
+														StringArgumentType.getString(ctx, "route"),
+														IdentifierArgumentType.getIdentifier(ctx, "entity"),
+														null,
+														IdentifierArgumentType.getIdentifier(ctx, "cart"),
+														null))
+												.then(argument("wood", StringArgumentType.word())
+														.executes(ctx -> spawn(ctx.getSource(),
+																StringArgumentType.getString(ctx, "route"),
+																IdentifierArgumentType.getIdentifier(ctx, "entity"),
+																null,
+																IdentifierArgumentType.getIdentifier(ctx, "cart"),
+																StringArgumentType.getString(ctx, "wood")))))))));
 	}
 
 	private static RouteState routes(ServerCommandSource source) {
@@ -444,8 +490,19 @@ public final class ScriptedDriverCommands {
 	}
 
 	private static int spawn(ServerCommandSource source, String routeName, Identifier entityId,
-			@Nullable UUID skinPlayerUuid)
+			@Nullable UUID skinPlayerUuid, @Nullable Identifier cartId, @Nullable String woodIdRaw)
 			throws CommandSyntaxException {
+		if (cartId != null) {
+			if (!NiftyCartsCompat.isAvailable()) {
+				throw NIFTY_UNAVAILABLE.create();
+			}
+		}
+		@Nullable
+		String woodId = woodIdRaw == null ? null : woodIdRaw.toLowerCase(Locale.ROOT);
+		if (woodId != null && !NiftyCartsCompat.isValidWoodId(woodId)) {
+			throw INVALID_NIFTY_WOOD.create();
+		}
+
 		RouteState state = routes(source);
 		if (!state.routeExists(routeName)) {
 			throw UNKNOWN_ROUTE.create();
@@ -457,11 +514,13 @@ public final class ScriptedDriverCommands {
 		if (type == null) {
 			throw UNKNOWN_ENTITY.create();
 		}
-		ServerWorld world = source.getWorld();
-		Entity entity = type.create(world);
-		if (entity == null) {
-			throw SPAWN_FAILED.create();
+		EntityType<?> cartType = cartId == null ? null : Registries.ENTITY_TYPE.get(cartId);
+		if (cartId != null && cartType == null) {
+			throw UNKNOWN_ENTITY.create();
 		}
+
+		ServerWorld world = source.getWorld();
+		boolean noGravityRoute = state.getNoGravity(routeName);
 		List<Vec3d> pathPoints = state.getPoints(routeName);
 		Vec3d p0 = pathPoints.get(0);
 		float yaw = source.getRotation().y;
@@ -476,8 +535,13 @@ public final class ScriptedDriverCommands {
 		} else {
 			yaw = MathHelper.wrapDegrees(yaw);
 		}
+
+		Entity entity = type.create(world);
+		if (entity == null) {
+			throw SPAWN_FAILED.create();
+		}
 		entity.refreshPositionAndAngles(p0.x, p0.y + 0.01, p0.z, yaw, pitch);
-		entity.setNoGravity(state.getNoGravity(routeName));
+		entity.setNoGravity(noGravityRoute);
 		entity.setInvulnerable(true);
 		entity.setVelocity(Vec3d.ZERO);
 		if (!world.spawnEntity(entity)) {
@@ -502,13 +566,70 @@ public final class ScriptedDriverCommands {
 			mob.setTarget(null);
 			mob.getNavigation().stop();
 		}
+
+		@Nullable
+		Entity cartEntity = null;
+		if (cartType != null) {
+			cartEntity = cartType.create(world);
+			if (cartEntity == null) {
+				entity.discard();
+				throw SPAWN_FAILED.create();
+			}
+			if (!NiftyCartsCompat.isAbstractDrawnCart(cartEntity)) {
+				cartEntity.discard();
+				entity.discard();
+				throw NOT_NIFTY_DRAWN_CART.create();
+			}
+			Vec3d back = Vec3d.fromPolar(0.0f, yaw).multiply(-NIFTY_CART_SPAWN_BACK_BLOCKS);
+			Vec3d cartPos = p0.add(back);
+			cartEntity.refreshPositionAndAngles(cartPos.x, cartPos.y + 0.01, cartPos.z, yaw, 0.0f);
+			cartEntity.setNoGravity(noGravityRoute);
+			cartEntity.setInvulnerable(true);
+			cartEntity.setVelocity(Vec3d.ZERO);
+			if (!world.spawnEntity(cartEntity)) {
+				cartEntity.discard();
+				entity.discard();
+				throw SPAWN_FAILED.create();
+			}
+			if (woodId != null) {
+				try {
+					NiftyCartsCompat.applyWoodType(cartEntity, woodId);
+				} catch (ReflectiveOperationException e) {
+					cartEntity.discard();
+					entity.discard();
+					throw NIFTY_ATTACH_FAILED.create();
+				}
+			}
+			NiftyCartsCompat.preparePullerIfNeeded(entity);
+			try {
+				NiftyCartsCompat.ensurePulling(cartEntity, entity);
+			} catch (ReflectiveOperationException e) {
+				cartEntity.discard();
+				entity.discard();
+				throw NIFTY_ATTACH_FAILED.create();
+			}
+			if (NiftyCartsCompat.getPulling(cartEntity) != entity) {
+				cartEntity.discard();
+				entity.discard();
+				throw NIFTY_ATTACH_FAILED.create();
+			}
+		}
+
 		double speed = state.getDefaultSpeedBlocksPerSecond();
-		DriverManager.get().start(world, entity, routeName, speed);
-		// 立即对齐速度与 boatYaw，避免首帧到首次 END_WORLD_TICK 之间朝向与插值目标不一致（船尤其明显）
+		if (cartEntity != null) {
+			DriverManager.get().start(world, entity, routeName, speed, cartEntity.getUuid());
+		} else {
+			DriverManager.get().start(world, entity, routeName, speed);
+		}
 		DriverManager.get().applySteering(entity);
+
+		final String cartSuffix = cartEntity == null ? ""
+				: "，车厢 " + cartId + (woodId != null ? "（木种 " + woodId + "）" : "（默认 oak）")
+						+ " 已与牵引实体挂钩（车厢未锁定，可乘坐；脱钩后脚本会尝试拉回）";
 		source.sendFeedback(() -> Text.literal("已生成 " + entityId + " 并沿线路 \"" + routeName + "\" 行驶（速度 "
 				+ speed + " 方块/秒）"
-				+ (skinPlayerUuid != null ? "，已挂载假玩家（玩家实体）" : "")), true);
+				+ (skinPlayerUuid != null ? "，已挂载假玩家（玩家实体）" : "")
+				+ cartSuffix), true);
 		return 1;
 	}
 

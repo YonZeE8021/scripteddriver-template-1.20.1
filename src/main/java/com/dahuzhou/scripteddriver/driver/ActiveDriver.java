@@ -2,6 +2,7 @@ package com.dahuzhou.scripteddriver.driver;
 
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.world.World;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
 
@@ -10,6 +11,9 @@ public final class ActiveDriver {
 	private final String routeName;
 	private final RegistryKey<World> worldKey;
 	private final float stepHeightBeforeDrive;
+	/** Nifty Carts：与此牵引实体锁定的车厢 UUID（可选）。 */
+	@Nullable
+	private final UUID niftyAttachedCartUuid;
 	private double speedBlocksPerSecond;
 	/** 沿平滑路径的弧长进度（米），用于投影与前瞻。 */
 	private double pathArcLength;
@@ -17,13 +21,15 @@ public final class ActiveDriver {
 	private float boatSmoothedYaw = Float.NaN;
 
 	public ActiveDriver(UUID entityUuid, String routeName, RegistryKey<World> worldKey,
-			double speedBlocksPerSecond, double pathArcLength, float stepHeightBeforeDrive) {
+			double speedBlocksPerSecond, double pathArcLength, float stepHeightBeforeDrive,
+			@Nullable UUID niftyAttachedCartUuid) {
 		this.entityUuid = entityUuid;
 		this.routeName = routeName;
 		this.worldKey = worldKey;
 		this.speedBlocksPerSecond = speedBlocksPerSecond;
 		this.pathArcLength = pathArcLength;
 		this.stepHeightBeforeDrive = stepHeightBeforeDrive;
+		this.niftyAttachedCartUuid = niftyAttachedCartUuid;
 	}
 
 	public float stepHeightBeforeDrive() {
@@ -32,6 +38,11 @@ public final class ActiveDriver {
 
 	public UUID entityUuid() {
 		return entityUuid;
+	}
+
+	@Nullable
+	public UUID niftyAttachedCartUuid() {
+		return niftyAttachedCartUuid;
 	}
 
 	public String routeName() {

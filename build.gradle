@@ -33,8 +33,11 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-	// Dev client: optional UI/network helpers from client-addon (not published as a dependency of the server jar).
-	modLocalRuntime project(':client-addon')
+	// Do not use modLocalRuntime(project(':client-addon')) here: Loom reads that jar during configuration and fails with
+	// NoSuchFileException after :client-addon:clean (and namedElements still wanted devlibs/*.jar at configure time).
+	// Main mod is server-only; client-addon is client-only — omit from dev server classpath.
+	// Client dev: `./gradlew :client-addon:remapJar` then copy `client-addon/build/libs/scripteddriver-client-*.jar` into `run/mods`,
+	// or `./gradlew -p client-addon runClient -Pscripteddriver.enableClientAddonRuns=true`.
 }
 
 processResources {
@@ -89,3 +92,5 @@ publishing {
 tasks.named('assemble').configure {
 	dependsOn(':client-addon:remapJar')
 }
+
+// Dev server: use `./gradlew runServer` (only `:scripteddriver:runServer` runs; client-addon run tasks are disabled).

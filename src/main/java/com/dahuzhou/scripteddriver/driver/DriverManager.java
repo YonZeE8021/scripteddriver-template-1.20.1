@@ -1,11 +1,14 @@
 package com.dahuzhou.scripteddriver.driver;
 
+import com.dahuzhou.scripteddriver.compat.NiftyCartsCompat;
 import com.dahuzhou.scripteddriver.mixin.BoatEntityAccessor;
 import com.dahuzhou.scripteddriver.network.BoatDriverSyncSender;
 import com.dahuzhou.scripteddriver.path.SmoothRoutePath;
 import com.dahuzhou.scripteddriver.world.RouteState;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.MovementType;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.MathHelper;
@@ -16,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+
+import org.jetbrains.annotations.Nullable;
 
 public final class DriverManager {
 	/** 沿弧长的最小前瞻距离（方块），略随速度增加。 */
@@ -35,8 +40,19 @@ public final class DriverManager {
 	private static final float BOAT_YAW_MAX_STEP_MAX = 13.5f;
 	private static final float BOAT_YAW_SPEED_SCALE = 0.42f;
 
-	/** While scripted, allow stepping up full blocks (similar to horses). */
-	private static final float SCRIPTED_STEP_HEIGHT = 1.0f;
+	/**
+	 * Slightly above 1.0 so {@link net.minecraft.entity.Entity#adjustMovementForCollisions} step-up
+	 * does not lose to float / voxel boundaries at a full block.
+	 */
+	private static final float SCRIPTED_STEP_HEIGHT = 1.0625f;
+	/**
+	 * When {@code !isOnGround()} and movement is horizontal-only, vanilla step logic may skip because
+	 * {@code bl4} requires {@code isOnGround() || (movement.y < 0 && ...)}; a tiny downward component
+	 * restores step-up without visible motion.
+	 */
+	private static final double SCRIPTED_MOVE_STEP_ASSIST_Y = -5.0E-4;
+	/** Same base as {@link net.minecraft.entity.LivingEntity#travel} land branch ({@code d = 0.08}). */
+	private static final double VANILLA_TICK_GRAVITY = 0.08;
 	private static final DriverManager INSTANCE = new DriverManager();
 
 	private final Map<UUID, ActiveDriver> active = new ConcurrentHashMap<>();
@@ -61,7 +77,35 @@ public final class DriverManager {
 		return entity != null && active.containsKey(entity.getUuid());
 	}
 
+	/**
+	 * 脚本牵引实体与 {@link ActiveDriver#niftyAttachedCartUuid()} 绑定的 Nifty 车厢之间不互相推挤，
+	 * 避免车厢 tick 中的 soft push 抵消脚本位移。
+	 */
+	public boolean shouldSuppressMutualPushWithAttachedNiftyCart(Entity a, Entity b) {
+		if (a == null || b == null) {
+			return false;
+		}
+		return isScriptedPullerPushingThisCart(a, b) || isScriptedPullerPushingThisCart(b, a);
+	}
+
+	private boolean isScriptedPullerPushingThisCart(Entity puller, Entity maybeCart) {
+		if (!isDriven(puller) || !NiftyCartsCompat.isAbstractDrawnCart(maybeCart)) {
+			return false;
+		}
+		ActiveDriver driver = active.get(puller.getUuid());
+		if (driver == null) {
+			return false;
+		}
+		UUID cartUuid = driver.niftyAttachedCartUuid();
+		return cartUuid != null && cartUuid.equals(maybeCart.getUuid());
+	}
+
 	public void start(ServerWorld world, Entity entity, String routeName, double speedBlocksPerSecond) {
+		start(world, entity, routeName, speedBlocksPerSecond, null);
+	}
+
+	public void start(ServerWorld world, Entity entity, String routeName, double speedBlocksPerSecond,
+			@Nullable UUID niftyAttachedCartUuid) {
 		float prevStep = entity.getStepHeight();
 		entity.setStepHeight(SCRIPTED_STEP_HEIGHT);
 		active.put(entity.getUuid(), new ActiveDriver(
@@ -70,7 +114,8 @@ public final class DriverManager {
 				world.getRegistryKey(),
 				speedBlocksPerSecond,
 				0.0,
-				prevStep));
+				prevStep,
+				niftyAttachedCartUuid));
 		BoatDriverSyncSender.broadcast(world, entity.getUuid(), true);
 	}
 
@@ -108,6 +153,9 @@ public final class DriverManager {
 		ActiveDriver driver = active.get(entity.getUuid());
 		if (driver == null || !driver.worldKey().equals(world.getRegistryKey())) {
 			return;
+		}
+		if (entity instanceof LivingEntity living) {
+			living.setStepHeight(SCRIPTED_STEP_HEIGHT);
 		}
 		RouteState routes = RouteState.get(world);
 		List<Vec3d> points = new ArrayList<>(routes.getPoints(driver.routeName()));
@@ -151,6 +199,57 @@ public final class DriverManager {
 		}
 		Vec3d toLook = lookPos.subtract(pos);
 		applyVelocityAndYaw(entity, toLook, speedPerTick, noGravityRoute, lookPos, path, pathS, driver);
+		repairNiftyCartPull(world, entity, driver);
+		integrateScriptedLivingMove(entity, noGravityRoute);
+	}
+
+	/**
+	 * 假玩家骑乘时 {@link LivingEntity#travelControlled} 在 {@code !isLogicalSideForUpdatingMovement()} 分支
+	 * 不调用 {@link LivingEntity#travel}，因此不会执行 {@code applyMovementInput} 内的 {@code move}；
+	 * 仅 {@code setVelocity} 不会产生水平位移，这里补一步与陆地移动一致的积分。
+	 */
+	private static void integrateScriptedLivingMove(Entity entity, boolean noGravityRoute) {
+		if (!(entity instanceof LivingEntity living) || entity.getWorld().isClient()) {
+			return;
+		}
+		if (!(living.getControllingPassenger() instanceof PlayerEntity)) {
+			return;
+		}
+		if (living.isLogicalSideForUpdatingMovement()) {
+			return;
+		}
+		Vec3d motion = living.getVelocity();
+		if (motion.lengthSquared() < 1e-12) {
+			return;
+		}
+		double mx = motion.x;
+		double my = motion.y;
+		double mz = motion.z;
+		if (!noGravityRoute && !living.hasNoGravity()) {
+			my -= VANILLA_TICK_GRAVITY;
+		}
+		if (!living.isOnGround()
+				&& mx * mx + mz * mz > 1e-12
+				&& my > SCRIPTED_MOVE_STEP_ASSIST_Y
+				&& my <= 0.0) {
+			my = SCRIPTED_MOVE_STEP_ASSIST_Y;
+		}
+		living.move(MovementType.SELF, new Vec3d(mx, my, mz));
+	}
+
+	private static void repairNiftyCartPull(ServerWorld world, Entity puller, ActiveDriver driver) {
+		UUID cartUuid = driver.niftyAttachedCartUuid();
+		if (cartUuid == null || !NiftyCartsCompat.isAvailable()) {
+			return;
+		}
+		Entity cart = world.getEntity(cartUuid);
+		if (cart == null || !cart.isAlive()) {
+			return;
+		}
+		try {
+			NiftyCartsCompat.ensurePulling(cart, puller);
+		} catch (ReflectiveOperationException ignored) {
+		}
 	}
 
 	private static double advanceMonotonicPathS(double pathS, double sProj, SmoothRoutePath path) {

@@ -1,0 +1,49 @@
+{
+	"schemaVersion": 1,
+	"id": "niftycarts",
+	"version": "${version}",
+	"name": "NiftyCarts",
+	"description": "A Fabric Port of the AstikorCarts Minecraft mod. It adds carts for travel, shipping and farming.",
+	"authors": [
+		"MennoMax",
+		"paul101",
+		"jmb19905"
+	],
+    "contact": {
+        "sources": "https://github.com/jmb05/nifty-carts",
+        "homepage": "https://modrinth.com/mod/niftycarts",
+        "issues": "https://github.com/jmb05/nifty-carts/issues"
+    },
+	"license": "MIT",
+	"icon": "assets/niftycarts/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"fabric-datagen": [
+			"net.jmb19905.niftycarts.datagen.NiftyCartsDatagen"
+		],
+		"main": [
+			"net.jmb19905.niftycarts.NiftyCarts"
+		],
+		"client": [
+          "net.jmb19905.niftycarts.client.NiftyCartsClient"
+		]
+	},
+	"mixins": [
+		"niftycarts.mixins.json",
+		{
+			"config": "niftycarts.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.17.2",
+		"minecraft": "~1.20.1",
+		"java": ">=17",
+		"fabric-api": "*",
+		"forgeconfigapiport": ">=8.0.2"
+	},
+	"suggests": {
+		"forgeconfigscreens": "*"
+	},
+	"accessWidener": "niftycarts.accesswidener"
+}

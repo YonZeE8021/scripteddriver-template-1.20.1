@@ -26,8 +26,6 @@ public final class DriverManager {
 	private static final double PATH_END_EPS = 0.22;
 	/** 闭合路径过接缝：旧进度接近全长且投影回到起点附近时，将进度接到新一圈。 */
 	private static final double LOOP_SEAM_ARC_BLOCKS = 1.85;
-	/** 船每 tick 最大偏航角（度），近似 /tp facing 的连续版，避免船体猛甩。 */
-	private static final float BOAT_MAX_YAW_DELTA_PER_TICK = 7.0f;
 	/** While scripted, allow stepping up full blocks (similar to horses). */
 	private static final float SCRIPTED_STEP_HEIGHT = 1.0f;
 	private static final DriverManager INSTANCE = new DriverManager();
@@ -153,6 +151,9 @@ public final class DriverManager {
 		Vec3d lookPos = path.positionAtS(sLook);
 		Vec3d toLook = lookPos.subtract(pos);
 		applyVelocityAndYaw(entity, toLook, speedPerTick, noGravityRoute, lookPos, path, pathS);
+		if (entity instanceof BoatEntity boat) {
+			BoatDriverSyncSender.broadcastBoatYaw(world, entity.getUuid(), boat.getYaw());
+		}
 	}
 
 	private static double advanceMonotonicPathS(double pathS, double sProj, SmoothRoutePath path) {
@@ -177,6 +178,7 @@ public final class DriverManager {
 			double len = toLook.length();
 			if (len < 1e-8) {
 				entity.setVelocity(Vec3d.ZERO);
+				applyFacingFromLookTarget(entity, lookAtWorld, Vec3d.ZERO, true);
 				return;
 			}
 			motion = toLook.multiply(speedPerTick / len);
@@ -225,7 +227,7 @@ public final class DriverManager {
 			}
 		}
 		if (entity instanceof BoatEntity boat) {
-			applySmoothedBoatFacing(boat, targetYaw);
+			applyBoatFacing(boat, targetYaw);
 			return;
 		}
 		entity.setYaw(targetYaw);
@@ -253,15 +255,13 @@ public final class DriverManager {
 		entity.prevPitch = pitch;
 	}
 
-	private static void applySmoothedBoatFacing(BoatEntity boat, float targetYawDeg) {
-		float current = boat.getYaw();
-		float delta = MathHelper.wrapDegrees(targetYawDeg - current);
-		float step = MathHelper.clamp(delta, -BOAT_MAX_YAW_DELTA_PER_TICK, BOAT_MAX_YAW_DELTA_PER_TICK);
-		float newYaw = MathHelper.wrapDegrees(current + step);
-		boat.setYaw(newYaw);
-		boat.prevYaw = newYaw;
+	/** 服务端瞬时对齐；客户端视觉平滑由 {@link com.dahuzhou.scripteddriver.client.ClientBoatYawSmoother} 按帧处理。 */
+	private static void applyBoatFacing(BoatEntity boat, float targetYawDeg) {
+		float yaw = MathHelper.wrapDegrees(targetYawDeg);
+		boat.setYaw(yaw);
+		boat.prevYaw = yaw;
 		BoatEntityAccessor access = (BoatEntityAccessor) (Object) boat;
-		access.scripteddriver_setBoatYaw(newYaw);
+		access.scripteddriver_setBoatYaw(yaw);
 		access.scripteddriver_setBoatPitch(0.0f);
 		boat.setPitch(0.0f);
 		boat.prevPitch = 0.0f;

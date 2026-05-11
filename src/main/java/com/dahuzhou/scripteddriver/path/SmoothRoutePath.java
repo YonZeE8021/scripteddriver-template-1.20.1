@@ -11,7 +11,8 @@ import java.util.List;
  * Catmull-Rom 密化折线 + 累计弧长，用于平滑路径跟随与前瞻采样。
  */
 public final class SmoothRoutePath {
-	private static final int STEPS_PER_SEGMENT = 12;
+	/** 控制点稀疏时适当增大可使弯道几何更细（船前瞻方向变化更缓）。 */
+	private static final int STEPS_PER_SEGMENT = 20;
 
 	private final List<Vec3d> samples;
 	private final double[] cumLen;

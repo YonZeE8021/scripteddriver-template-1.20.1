@@ -23,28 +23,11 @@ public abstract class BoatEntityMixin {
 	@Shadow
 	private float yawVelocity;
 
-	@Inject(method = "updatePositionAndRotation", at = @At(value = "RETURN"))
-	private void scriptedDriver$snapBoatYawToNetworkTarget(CallbackInfo ci) {
-		BoatEntity self = (BoatEntity) (Object) this;
-		if (!self.getWorld().isClient()) {
-			return;
-		}
-		if (!ClientBoatScriptedTracker.isScriptedBoat(self.getUuid())) {
-			return;
-		}
-		BoatEntityAccessor access = (BoatEntityAccessor) (Object) self;
-		float y = (float) access.scripteddriver_getBoatYaw();
-		float p = (float) access.scripteddriver_getBoatPitch();
-		self.setYaw(y);
-		self.setPitch(p);
-		self.prevYaw = y;
-		self.prevPitch = p;
-	}
-
 	@Inject(method = "tick", at = @At("HEAD"))
 	private void scriptedDriver$tickHead(CallbackInfo ci) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		if (DriverManager.get().isDriven(self)) {
+		boolean scriptedClient = self.getWorld().isClient() && ClientBoatScriptedTracker.isScriptedBoat(self.getUuid());
+		if (DriverManager.get().isDriven(self) || scriptedClient) {
 			this.yawVelocity = 0.0f;
 		}
 	}
@@ -52,31 +35,36 @@ public abstract class BoatEntityMixin {
 	@ModifyVariable(method = "setInputs", at = @At("HEAD"), ordinal = 0, argsOnly = true)
 	private boolean scriptedDriver$neutralLeft(boolean pressingLeft) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		return DriverManager.get().isDriven(self) ? false : pressingLeft;
+		return scriptedDriver$scriptedInputsNeutral(self) ? false : pressingLeft;
 	}
 
 	@ModifyVariable(method = "setInputs", at = @At("HEAD"), ordinal = 1, argsOnly = true)
 	private boolean scriptedDriver$neutralRight(boolean pressingRight) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		return DriverManager.get().isDriven(self) ? false : pressingRight;
+		return scriptedDriver$scriptedInputsNeutral(self) ? false : pressingRight;
 	}
 
 	@ModifyVariable(method = "setInputs", at = @At("HEAD"), ordinal = 2, argsOnly = true)
 	private boolean scriptedDriver$neutralForward(boolean pressingForward) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		return DriverManager.get().isDriven(self) ? false : pressingForward;
+		return scriptedDriver$scriptedInputsNeutral(self) ? false : pressingForward;
 	}
 
 	@ModifyVariable(method = "setInputs", at = @At("HEAD"), ordinal = 3, argsOnly = true)
 	private boolean scriptedDriver$neutralBack(boolean pressingBack) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		return DriverManager.get().isDriven(self) ? false : pressingBack;
+		return scriptedDriver$scriptedInputsNeutral(self) ? false : pressingBack;
+	}
+
+	private static boolean scriptedDriver$scriptedInputsNeutral(BoatEntity self) {
+		return DriverManager.get().isDriven(self)
+				|| self.getWorld().isClient() && ClientBoatScriptedTracker.isScriptedBoat(self.getUuid());
 	}
 
 	@Inject(method = "tick", at = @At("TAIL"))
 	private void scriptedDriver$afterBoatTick(CallbackInfo ci) {
 		BoatEntity self = (BoatEntity) (Object) this;
-		if (DriverManager.get().isDriven(self)) {
+		if (scriptedDriver$scriptedInputsNeutral(self)) {
 			this.yawVelocity = 0.0f;
 			self.setInputs(false, false, false, false);
 			self.getDataTracker().set(LEFT_PADDLE_MOVING, false);

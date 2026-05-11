@@ -5,6 +5,7 @@ import com.dahuzhou.scripteddriver.compat.NiftyCartsCompat;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
 import com.dahuzhou.scripteddriver.driver.DriverSession;
 import com.dahuzhou.scripteddriver.driver.DriverSessionRegistry;
+import com.dahuzhou.scripteddriver.driver.DriverSessionRegistry.NearestDriverLookup;
 import com.dahuzhou.scripteddriver.entity.ScriptedDriverGroupHelper;
 import com.dahuzhou.scripteddriver.fakeplayer.ScriptedDriverFakePlayer;
 import com.dahuzhou.scripteddriver.network.RoutePreviewPackets;
@@ -261,7 +262,9 @@ public final class ScriptedDriverCommands {
 				.then(literal("remove")
 						.then(argument("driverId", IntegerArgumentType.integer(0, 9999))
 								.executes(ctx -> driverRemove(ctx.getSource(),
-										IntegerArgumentType.getInteger(ctx, "driverId"))))));
+										IntegerArgumentType.getInteger(ctx, "driverId")))))
+				.then(literal("nearestdriver")
+						.executes(ctx -> driverNearest(ctx.getSource()))));
 	}
 
 	private static RouteState routes(ServerCommandSource source) {
@@ -749,6 +752,29 @@ public final class ScriptedDriverCommands {
 			throw DRIVER_NOT_RUNNING.create();
 		}
 		source.sendFeedback(() -> Text.literal("司机 " + id + " 已暂停；可再次使用 /scripteddriver start " + id + " 继续"), true);
+		return 1;
+	}
+
+	private static int driverNearest(ServerCommandSource source) {
+		ServerWorld world = source.getWorld();
+		Vec3d pos = source.getPosition();
+		DriverSessionRegistry reg = DriverSessionRegistry.get();
+		if (!reg.hasAnySessionInWorld(world.getRegistryKey())) {
+			source.sendFeedback(() -> Text.literal("当前维度没有已登记的脚本司机组"), false);
+			return 0;
+		}
+		NearestDriverLookup hit = reg.findNearestLoadedGroup(world, pos);
+		if (hit == null) {
+			source.sendFeedback(() -> Text.literal(
+					"当前维度有司机组，但附近没有已加载的实体；请靠近牵引体、车厢或假人后再执行本命令"), false);
+			return 0;
+		}
+		DriverSession s = hit.session();
+		String msg = String.format("离你最近的司机编号为 %s（线路 \"%s\"），到组内最近已加载实体约 %.2f 方块",
+				s.driverId(),
+				s.routeName(),
+				hit.distanceBlocks());
+		source.sendFeedback(() -> Text.literal(msg), false);
 		return 1;
 	}
 

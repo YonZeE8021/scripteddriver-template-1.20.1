@@ -1,0 +1,464 @@
+# ScriptedDriver 技术文档
+
+本文档面向需要阅读、维护或扩展 **ScriptedDriver**（Mod ID：`scripteddriver`）的开发者，按层次说明架构、数据流、指令、网络、Mixin、自定义实体与客户端行为。
+
+---
+
+## 目录
+
+1. [摘要](#1-摘要)
+2. [运行环境与依赖](#2-运行环境与依赖)
+3. [模组入口与包结构](#3-模组入口与包结构)
+4. [架构总览](#4-架构总览)
+5. [持久化数据：线路状态 RouteState](#5-持久化数据线路状态-routestate)
+6. [路径平滑与采样：SmoothRoutePath](#6-路径平滑与采样-smoothroutepath)
+7. [驾驶核心：DriverManager 与 ActiveDriver](#7-驾驶核心-drivermanager-与-activedriver)
+8. [指令系统：ScriptedDriverCommands](#8-指令系统-scripteddrivercommands)
+9. [自定义实体与乘客逻辑](#9-自定义实体与乘客逻辑)
+10. [网络协议（S2C）](#10-网络协议s2c)
+11. [Mixin 清单与语义](#11-mixin-清单与语义)
+12. [客户端专用逻辑](#12-客户端专用逻辑)
+13. [服务器 Tick 与执行顺序要点](#13-服务器-tick-与执行顺序要点)
+14. [配置项与可调常量索引](#14-配置项与可调常量索引)
+15. [已知限制与扩展建议](#15-已知限制与扩展建议)
+16. [构建与本地运行](#16-构建与本地运行)
+
+---
+
+## 1. 摘要
+
+**ScriptedDriver** 是一款面向 **Minecraft Java 1.20.1** 的 **Fabric** 模组，核心能力是：
+
+- 在 **主世界（Overworld）** 持久化存储多条 **命名线路**，每条线路为三维路径点序列（`Vec3d` 列表）。
+- 通过 **`/scripteddriver spawn`** 在指定线路起点生成任意注册实体类型（默认船），使其以可配置的 **方块/秒** 速度沿平滑路径行驶；实体 **无敌**，并可选用线路级 **无重力 / 循环** 等行为。
+- 针对 **船** 与 **矿车**：通过 **Mixin** 与 **`DriverManager`** 与原版运动逻辑协作（船在 **世界 tick 末尾** 再次施加脚本速度，避免乘客与 `BoatEntity#tick` 覆盖脚本）。
+- 可选第三参数 **`playerUUID`**：在可挂载的载具上生成 **`RideSkinPassengerEntity`**（客户端以玩家骨骼 + 同步皮肤渲染），并通过调整 **`Entity.passengerList`** 顺序保证 **假人占首位、真人玩家占第二位**，避免“驾驶位”错乱。
+- **路径预览**：玩家可通过命令订阅某条线路，服务端下发点列，客户端在世界中用彩色折线与节点绘制预览。
+
+文档后续章节对上述模块的实现细节、数据格式与扩展接口逐一说明。
+
+---
+
+## 2. 运行环境与依赖
+
+| 项目 | 版本 / 说明 |
+|------|-------------|
+| Minecraft | `~1.20.1`（见 [`fabric.mod.json`](../src/main/resources/fabric.mod.json)） |
+| Fabric Loader | `>= 0.19.2` |
+| Java | `>= 17`（工程 `compileJava` 目标为 17；本地运行日志可能出现 Java 21，需与 Gradle/JDK 一致） |
+| Fabric API | `fabric-api`（必需；用于命令注册、事件、客户端渲染事件、网络等） |
+
+模组 **environment** 为 `*`，同时包含服务端逻辑（主入口）与客户端入口。
+
+---
+
+## 3. 模组入口与包结构
+
+### 3.1 入口类
+
+| 入口类型 | 类 | 职责 |
+|----------|-----|------|
+| `main` | [`ScriptedDriver`](../src/main/java/com/dahuzhou/scripteddriver/ScriptedDriver.java) | 注册 `ModEntities`、`DriverManager`、`ScriptedDriverCommands`；监听实体加载以重同步脚本船标记；玩家断开时清理预览订阅 |
+| `client` | [`ScriptedDriverClient`](../src/main/java/com/dahuzhou/scripteddriver/client/ScriptedDriverClient.java) | 注册实体渲染器、各类 S2C 接收器、`ClientTickEvents`、`ClientEntityEvents`、`RoutePreviewRenderer` |
+| `fabric-datagen` | [`ScriptedDriverDataGenerator`](../src/main/java/com/dahuzhou/scripteddriver/ScriptedDriverDataGenerator.java) | 数据生成（若存在生成逻辑则与此相关） |
+
+### 3.2 Java 包一览（逻辑分组）
+
+| 包路径 | 内容 |
+|--------|------|
+| `command` | Brigadier 指令注册与执行 |
+| `driver` | `DriverManager`、`ActiveDriver` |
+| `world` | `RouteState`（PersistentState） |
+| `path` | `SmoothRoutePath`（Catmull-Rom + 弧长） |
+| `entity` | `ModEntities`、`RideSkinPassengerEntity`、`RideSkinPassengerOrdering` |
+| `network` | 自定义 Fabric Play S2C 包 ID、发送工具类、`RoutePreviewWatchers` |
+| `client` | 渲染、船 UUID 追踪、皮肤缓存、预览状态 |
+| `mixin` | 对 `Entity`、`BoatEntity`、`AbstractMinecartEntity` 等的注入与 Accessor |
+
+---
+
+## 4. 架构总览
+
+下图概括 **从持久化线路到实体运动** 的主数据流（简化）。
+
+```mermaid
+flowchart TB
+  subgraph persist [持久化]
+    RS[RouteState Overworld NBT]
+  end
+  subgraph cmd [指令]
+    SC[ScriptedDriverCommands]
+  end
+  subgraph drive [驾驶]
+    DM[DriverManager]
+    AD[ActiveDriver per entity UUID]
+    SRP[SmoothRoutePath cache]
+  end
+  subgraph world_mc [原版世界]
+    E[Entity Boat Minecart Other]
+  end
+  RS --> SC
+  SC --> DM
+  RS --> DM
+  DM --> AD
+  DM --> SRP
+  DM --> E
+  subgraph hooks [钩子]
+    MX[Mixin Entity Boat Minecart]
+  end
+  MX --> DM
+  MX --> E
+```
+
+- **线路读取**：任意维度执行命令时，通过 `RouteState.get(ServerWorld)` **统一读主世界** 中存储的线路数据（见 [§5](#5-持久化数据线路状态-routestate)）。
+- **驾驶状态**：`DriverManager` 维护 `UUID -> ActiveDriver`，仅在服务端用于 steering；客户端对船额外依赖 **S2C 包** 标记 UUID（见 [§10](#10-网络协议s2c)、[§12](#12-客户端专用逻辑)）。
+
+---
+
+## 5. 持久化数据：线路状态 RouteState
+
+**类**：[`RouteState`](../src/main/java/com/dahuzhou/scripteddriver/world/RouteState.java)  
+**类型**：`PersistentState`，存储键 **`scripteddriver_routes`**。
+
+### 5.1 存储位置策略
+
+- **`getOverworldState(ServerWorld overworld)`**：要求传入世界必须为 **Overworld**，否则抛 `IllegalArgumentException`。
+- **`get(ServerWorld anyWorld)`**：通过 `anyWorld.getServer().getWorld(World.OVERWORLD)` 取得主世界再加载状态。
+
+因此：**所有线路名与点数据全局共享**（跨维度同服一份），与命令在执行世界的实体生成无关。
+
+### 5.2 内存模型
+
+| 字段 | 含义 |
+|------|------|
+| `Map<String, List<Vec3d>> routes` | 线路名 → 路径点列表（有序） |
+| `Map<String, Boolean> routeLoops` | 是否闭环（首尾相接语义由路径模块处理） |
+| `Map<String, Boolean> routeNoGravity` | 线路级无重力：影响 spawn 时 `Entity#setNoGravity` 与驾驶时速度是否含竖直分量 |
+| `double defaultSpeedBlocksPerSecond` | 默认速度（方块/秒），默认 **4.0** |
+
+### 5.3 NBT 形状（概要）
+
+- 根：`defaultSpeed`（double）、`routes`（Compound）
+- 每条线路：`points`（List of `{x,y,z}`）、`loop`、`noGravity`（boolean）
+
+修改线路内容的方法均会 `markDirty()` 以触发保存。
+
+### 5.4 辅助 API
+
+- **`findNearestWaypoint`**：欧氏距离最近路径点，返回 1-based 索引（用于 `nearest` 等命令）。
+- 其余：`addPoint`、`clearRoute`、`deleteRoute`、`setLoop`、`setNoGravity`、`copy`、`rename`、`reverse` 等（部分由指令封装）。
+
+---
+
+## 6. 路径平滑与采样：SmoothRoutePath
+
+**类**：[`SmoothRoutePath`](../src/main/java/com/dahuzhou/scripteddriver/path/SmoothRoutePath.java)
+
+### 6.1 作用
+
+将 **稀疏控制点折线** 转为 **高密度采样折线**，并维护 **累计弧长数组** `cumLen`，支持：
+
+- 根据实体位置近似投影到路径上的弧长参数 `s`
+- 沿弧长前瞻采样目标点，用于朝向与速度方向
+
+### 6.2 构造
+
+- **`build(control, loop)`**：默认每段 **`STEPS_PER_SEGMENT = 14`** 步 Catmull-Rom 插值。
+- **闭环**：段数 = `control.size()`；非闭环：段数 = `control.size() - 1`。
+- 采样过稀或点数不足时返回 **empty path**（`totalLength == 0`），调用方需处理。
+
+### 6.3 船专用前瞻：`boatLookaheadWorldPosition`
+
+船在全服共享的平滑缓存外，再按实体当前位置在控制点上取 **前向窗口**（约 `BOAT_FORWARD_CONTROL_SEGMENTS` 段），用更高细分（`BOAT_STEPS_PER_SEGMENT`，在 `DriverManager` 中为 **52**）构建 **局部** `SmoothRoutePath`，得到更贴近弯道几何的前瞻点，减少大弯折线下单纯全局平滑带来的误差。
+
+---
+
+## 7. 驾驶核心：DriverManager 与 ActiveDriver
+
+### 7.1 ActiveDriver
+
+**类**：[`ActiveDriver`](../src/main/java/com/dahuzhou/scripteddriver/driver/ActiveDriver.java)
+
+| 字段 | 含义 |
+|------|------|
+| `entityUuid` | 被驾驶的实体 |
+| `routeName` | 线路名 |
+| `worldKey` | 实体所在维度 |
+| `speedBlocksPerSecond` | 速度（方块/秒） |
+| `pathArcLength` | 当前沿平滑路径的弧长进度（用于投影与单调推进） |
+| `stepHeightBeforeDrive` | 开始驾驶前记录的 `stepHeight`，结束时还原 |
+| `boatSmoothedYaw` | **仅船**：服务端平滑偏航（度），初值为 **NaN** 表示未初始化 |
+
+### 7.2 DriverManager 职责
+
+**类**：[`DriverManager`](../src/main/java/com/dahuzhou/scripteddriver/driver/DriverManager.java)（单例 `get()`）
+
+#### 注册的事件
+
+- **`ServerTickEvents.END_WORLD_TICK`**：`applySteeringToBoatsAfterEntities` —— 对每个活跃驱动的 **船** 在本维度 **`END_WORLD_TICK`** 再次 **`applySteering`**。  
+  **原因（代码注释）**：船在 `BoatEntity#tick` 内可能被乘客/原版逻辑改写速度与偏航；在所有实体 tick 之后再写回脚本状态更稳定。
+
+#### 公开方法（节选）
+
+- **`start(ServerWorld, Entity, routeName, speed)`**：写入 `ActiveDriver`、提升 `stepHeight`（脚本过坎）、对船 **`BoatDriverSyncSender.broadcast(..., true)`**。
+- **`applySteering(Entity)`**：单帧路径跟随与速度/朝向应用（船也会在 END_WORLD_TICK 被调用）。
+- **`remove` / `endDriving`**：移除驱动、还原 stepHeight、广播船 scripted=false。
+- **`isDriven(Entity)`**：UUID 是否在活跃表中。
+
+#### 路径进度与终点
+
+- 使用 **`advanceMonotonicPathS`** 等在闭环/开口路径上维护 **`pathArcLength`**，避免投影抖动导致倒退。
+- **非循环**且接近总长 **`PATH_END_EPS`**：速度置零并 **`endDriving`**。
+- **前瞻距离**：`PATH_LOOKAHEAD_MIN_BLOCKS + speedPerTick * 20 * PATH_LOOKAHEAD_SPEED_SCALE`（与速度相关）。
+
+#### 无重力 vs 重力模式（`applyVelocityAndYaw`）
+
+- **`noGravityRoute == true`**：速度方向为 **指向前瞻点的单位向量 × speedPerTick**，含竖直分量；俯仰根据运动向量计算。
+- **`false`**：取水平分量指向前瞻；竖直速度保留实体当前 **`velocity.y`**（重力由原版积分），水平面内朝向目标。
+
+#### 船朝向：`applyBoatFacing`
+
+- 不直接一步到位设置 yaw，而是通过 **`boatSmoothedYaw`** 每 tick **限制最大转角** `boatMaxYawStepDegrees(speed)`（介于 `BOAT_YAW_MAX_STEP_MIN`～`MAX`）。
+- 通过 **`BoatEntityAccessor`** 写入 **`boatYaw` / `boatPitch`**（私有字段），与实体 `yaw/pitch` 配合，使客户端插值更接近 Vanilla 船表现。
+
+#### 其他实体
+
+- **矿车**：[`AbstractMinecartEntityMixin`](../src/main/java/com/dahuzhou/scripteddriver/mixin/AbstractMinecartEntityMixin.java) 在 **`tick` TAIL** 调用 **`applySteering`**。
+- **非船非矿车**：[`EntityMixin`](../src/main/java/com/dahuzhou/scripteddriver/mixin/EntityMixin.java) 在 **`tick` TAIL** 对 **`isDriven`** 且非船非矿车实体调用 **`applySteering`**。
+
+### 7.3 平滑路径缓存
+
+`DriverManager` 内 **`smoothPathCache`**：`routeName -> CachedSmoothPath`，以路径控制点指纹（`SmoothRoutePath.fingerprint`）与 loop 标志避免重复构建。
+
+---
+
+## 8. 指令系统：ScriptedDriverCommands
+
+**类**：[`ScriptedDriverCommands`](../src/main/java/com/dahuzhou/scripteddriver/command/ScriptedDriverCommands.java)  
+**注册**：`CommandRegistrationCallback.EVENT`，根节点 **`scripteddriver`**，权限 **`requires(source -> source.hasPermissionLevel(2))`**。
+
+### 8.1 命令树（概要）
+
+| 路径 | 说明 |
+|------|------|
+| `scripteddriver route add <name>` | 在执行位置追加一点到线路（无则创建） |
+| `scripteddriver route clear <name>` | 清空点 |
+| `scripteddriver route delete <name>` | 删除整条线路 |
+| `scripteddriver route list` | 列出所有线路名与点数、loop/nogravity 标记 |
+| `scripteddriver route loop <name> <bool>` | 设置闭环 |
+| `scripteddriver route nogravity <name> <bool>` | 设置线路无重力模式 |
+| `scripteddriver route view <name>` | 切换客户端预览（仅玩家执行有效） |
+| `scripteddriver route nearest <name>` | 最近路径点信息 |
+| `scripteddriver route pop <name>` | 删除末尾点 |
+| `scripteddriver route delpoint <name> <index>` | 删除 1-based 索引点 |
+| `scripteddriver route insert <name> <index>` | 在执行位置插入点 |
+| `scripteddriver route move <name> <index>` | 将指定索引点移到执行位置 |
+| `scripteddriver route copy <from> <to>` | 复制线路 |
+| `scripteddriver route rename <old> <new>` | 重命名（同步预览 watcher） |
+| `scripteddriver route reverse <name>` | 反转点序 |
+| `scripteddriver route info <name>` | 展示线路信息（单次最多 `ROUTE_INFO_MAX_POINTS = 15` 个点） |
+| `scripteddriver speed set <blocksPerSecond>` | 全局默认速度，`DoubleArgumentType.doubleArg(0.01, 128.0)` |
+| `scripteddriver spawn <route>` | 默认实体 **`minecraft:boat`** |
+| `scripteddriver spawn <route> <entityId>` | 指定实体类型 Identifier |
+| `scripteddriver spawn <route> <entityId> <playerUUID>` | 额外生成皮肤乘客（见 §9） |
+
+### 8.2 `spawn` 行为摘要
+
+1. 校验线路存在且非空；从注册表解析 `EntityType`。
+2. 在 **第一点** `refreshPositionAndAngles`，若有第二点则用水平方向对准路径；`y + 0.01` 防止地面卡嵌。
+3. **`setNoGravity`** 取自线路；**无敌**；初速度零。
+4. **`world.spawnEntity`** 成功后，若带 **`skinPlayerUuid`**：调用 **`RideSkinPassengerEntity.spawnAndMountFirstSeat`**；失败则 **`discard`** 载具并抛出 **`NOT_RIDEABLE`**。
+5. 对 **`MobEntity`**：**不清除 AI 禁用**（注释说明会影响速度）；仅 **`clearGoalsAndTasks`**、停导航、清目标。
+6. **`DriverManager.start`** + 立即 **`applySteering`**（消除首帧延迟，尤其对船）。
+
+### 8.3 与预览 Watchers 的联动
+
+修改线路数据的命令在成功后会调用 **`RoutePreviewWatchers.onRouteDataChanged(server, routeName)`**，向正在预览该线路的玩家 **推送更新后的点列**。
+
+---
+
+## 9. 自定义实体与乘客逻辑
+
+### 9.1 注册：`ModEntities`
+
+**类**：[`ModEntities`](../src/main/java/com/dahuzhou/scripteddriver/entity/ModEntities.java)
+
+- **类型 ID**：`scripteddriver:ride_skin_passenger`
+- **`FabricEntityTypeBuilder`**：`SpawnGroup.MISC`，尺寸 **0.6 × 1.8**，跟踪距离 **64**，`forceTrackedVelocityUpdates(true)`
+- **`FabricDefaultAttributeRegistry`**：注册生命 **20**、移动速度 **0**
+
+### 9.2 `RideSkinPassengerEntity`
+
+**类**：[`RideSkinPassengerEntity`](../src/main/java/com/dahuzhou/scripteddriver/entity/RideSkinPassengerEntity.java)
+
+| 特性 | 说明 |
+|------|------|
+| 基类 | `MobEntity` |
+| 同步皮肤 UUID | DataTracker：`OPTIONAL_UUID` |
+| 无敌、静音、不显示自定义名、`setPersistent` | |
+| AI | `spawn` 时 `setAiDisabled(true)`、清目标与导航 |
+| 垂直坐骑偏移 | **`getHeightOffset()`** 返回 **`RIDING_HEIGHT_OFFSET = -0.35`**（相对原版公式下移） |
+| 朝向 | 每 tick 若在车上：**yaw/bodyYaw/headYaw** 与 **prev*** 对齐载具，避免头身不跟船转 |
+| 生命周期 | 约每 20 tick：若失去载具或载具死亡则 **`discard`** |
+
+#### `spawnAndMountFirstSeat`
+
+1. **`GameProfile`**：`fillProfileProperties`（会话服务）尽可能填充 **`textures`**。
+2. 生成实体、`setSkinUuid`、`startRiding(vehicle, false)`（不可骑则失败）。
+3. **`RideSkinPassengerSyncSender.broadcastProfile`**：把 **完整 profile（含 textures Property）** 发给维度内玩家（见 §10）。
+
+### 9.3 乘客顺序：`RideSkinPassengerOrdering`
+
+**类**：[`RideSkinPassengerOrdering`](../src/main/java/com/dahuzhou/scripteddriver/entity/RideSkinPassengerOrdering.java)
+
+- 触发：**服务端** + **`DriverManager.isDriven(vehicle)`** + 载具为 **`BoatEntity`** 或 **`AbstractMinecartEntity`**。
+- 若车上同时存在 **`RideSkinPassengerEntity`** 与 **`ServerPlayerEntity`**，且快照中 **假人不在 index 0**：
+  - 通过 **`EntityPassengersAccessor`** 读写 **`passengerList`**（实际 Yarn 字段名）
+  - **复制为可变列表** → `remove(dummy)` → `add(0, dummy)` → **`ImmutableList.copyOf`** 写回  
+  **避免** `stopRiding`/`startRiding` 与原版抢顺序导致抖动。
+- 异常或 `remove` 失败时 **回退** 到一次性全体下车再上车（并打日志）。
+
+---
+
+## 10. 网络协议（S2C）
+
+均通过 **Fabric ServerPlayNetworking** 发往客户端；客户端在 **`ScriptedDriverClient`** 内 **`registerGlobalReceiver`**。
+
+### 10.1 `scripteddriver:boat_scripted`
+
+**定义**：[`BoatDriverPackets`](../src/main/java/com/dahuzhou/scripteddriver/network/BoatDriverPackets.java)  
+**发送**：[`BoatDriverSyncSender`](../src/main/java/com/dahuzhou/scripteddriver/network/BoatDriverSyncSender.java)
+
+| 字段 | 类型 | 含义 |
+|------|------|------|
+| UUID | UUID | 船实体 UUID |
+| boolean | boolean | 是否处于脚本驾驶 |
+
+**客户端**：[`ClientBoatScriptedTracker`](../src/main/java/com/dahuzhou/scripteddriver/client/ClientBoatScriptedTracker.java) 记录 UUID；用于 **Mixin 判定“脚本船”**、同步 **`boatYaw`** 插值初值。
+
+### 10.2 `scripteddriver:route_preview`
+
+**定义**：[`RoutePreviewPackets`](../src/main/java/com/dahuzhou/scripteddriver/network/RoutePreviewPackets.java)  
+**发送**：[`RoutePreviewSender`](../src/main/java/com/dahuzhou/scripteddriver/network/RoutePreviewSender.java)
+
+| 字段 | 含义 |
+|------|------|
+| `active` (boolean) | 是否开启预览 |
+| 若 active：`loop` (boolean)、`VarInt n`、`n × (double x,y,z)` | 路径点 |
+
+**客户端**：写入 **`RoutePreviewState`**，由 **`RoutePreviewRenderer`** 绘制。
+
+### 10.3 `scripteddriver:ride_skin_profile`
+
+**定义**：[`RideSkinPassengerPackets`](../src/main/java/com/dahuzhou/scripteddriver/network/RideSkinPassengerPackets.java)  
+**发送**：[`RideSkinPassengerSyncSender`](../src/main/java/com/dahuzhou/scripteddriver/network/RideSkinPassengerSyncSender.java)（**每位玩家独立 `PacketByteBuf`**）
+
+| 字段 | 含义 |
+|------|------|
+| `entityId` (VarInt) | 实体网络 ID |
+| UUID + String | GameProfile id + name |
+| 可选 textures | `hasTex`；若有：`value`；可选 `signature` |
+
+**客户端**：[`RideSkinPassengerSkinCache`](../src/main/java/com/dahuzhou/scripteddriver/client/RideSkinPassengerSkinCache.java) 按网络 ID 缓存；**断开**与 **`RideSkinPassengerEntity` 卸载** 时清理。
+
+---
+
+## 11. Mixin 清单与语义
+
+配置文件：[`scripteddriver.mixins.json`](../src/main/resources/scripteddriver.mixins.json)
+
+| Mixin | 目标 | 作用 |
+|-------|------|------|
+| **`EntityMixin`** | `Entity` | **`isLogicalSideForUpdatingMovement`**：脚本 **服务端船** 返回 **true**（逻辑侧驱动移动）；脚本 **客户端船**（UUID 在 Tracker）返回 **false**。 **`tick` TAIL**：脚本船/矿车调用 **`RideSkinPassengerOrdering`**；其它脚本实体 **`applySteering`** |
+| **`BoatEntityMixin`** | `BoatEntity` | **tick HEAD**：脚本船清零 **`yawVelocity`**。**`setInputs`**：脚本船输入全部改为 false。**tick 内 INVOKE `updateVelocity` 之前**：服务端脚本船有速度时 **`setPaddleMovings(true,true)`**（摇桨动画）。**tick TAIL**：再次清零 **`yawVelocity`** 与 **`setInputs(false,...)`** |
+| **`AbstractMinecartEntityMixin`** | `AbstractMinecartEntity` | **tick TAIL**：`isDriven` 则 **`applySteering`** |
+| **`BoatEntityAccessor`** | `BoatEntity` | 读写 **`boatYaw` / `boatPitch`** |
+| **`EntityPassengersAccessor`** | `Entity` | 读写 **`passengerList`**（`ImmutableList<Entity>`） |
+
+---
+
+## 12. 客户端专用逻辑
+
+### 12.1 `ClientBoatScriptedTracker`
+
+- 维护 **脚本船 UUID 集合**。
+- **`flushPendingBoatInterpSync`**：每帧尝试把 **`boatYaw`** 与实体 yaw 对齐（生成后首包顺序问题）。
+
+### 12.2 `RideSkinPassengerRenderer`
+
+- [`RideSkinPassengerRenderer`](../src/main/java/com/dahuzhou/scripteddriver/client/RideSkinPassengerRenderer.java)： **`BipedEntityModel` + PLAYER 层**；**`getTexture`** 优先 **`RideSkinPassengerSkinCache`** 中 **`GameProfile`**，否则实体自带 profile；**`hasLabel` → false**。
+
+### 12.3 路径预览
+
+- **`RoutePreviewState`**：当前是否预览、是否 loop、点列。
+- **`RoutePreviewRenderer`**：注册在 **`WorldRenderEvents.BEFORE_DEBUG_RENDER`**，使用 **`RenderLayer.getLines()`** 绘制折线与节点圆（颜色：起点青、终点橙、中间红、线段绿）。
+
+---
+
+## 13. 服务器 Tick 与执行顺序要点
+
+理解以下顺序有助于调试“首帧错位”“船被乘客改写速度”等问题：
+
+1. 实体 **`tick()`**（含 **`BoatEntity.tick`**）：Mixin 关闭输入、在 **`updateVelocity` 前** 打开桨动画（若有速度）。
+2. **`EntityMixin`** 在实体 **tick TAIL**：船/矿车只做乘客排序；非船矿 **`applySteering`**（若适用）。
+3. **`ServerTickEvents.END_WORLD_TICK`**：**再次** 对所有脚本 **船** **`applySteering`**。
+
+**生成瞬间**：`spawn` 末尾立刻调用一次 **`applySteering`**，缩短首次 **`END_WORLD_TICK`** 前的空窗期。
+
+---
+
+## 14. 配置项与可调常量索引
+
+模组当前 **无独立配置文件**；下列为代码内关键常量（节选，便于调参）。
+
+| 位置 | 常量 | 含义 |
+|------|------|------|
+| `DriverManager` | `PATH_LOOKAHEAD_*`、`LOOP_SEAM_*` | 前瞻与闭环接缝 |
+| `DriverManager` | `BOAT_*`（窗口、步数、偏航步进上下限） | 船专用平滑与转向 |
+| `SmoothRoutePath` | `STEPS_PER_SEGMENT` | 全局平滑默认密度 |
+| `RideSkinPassengerEntity` | `RIDING_HEIGHT_OFFSET` | 坐骑垂直偏移 |
+| `BoatEntityMixin` | `SCRIPTED_PADDLE_MIN_VEL_SQ` | 低于则视为静止、不强制开桨 |
+| `ScriptedDriverCommands` | `ROUTE_INFO_MAX_POINTS` | info 单次展示点数上限 |
+
+---
+
+## 15. 已知限制与扩展建议
+
+1. **`RouteState` 仅存 Overworld**：其它维度命令仍读写同一数据集；若需分维度线路需改存储键或架构。
+2. **皮肤 UUID**：`fillProfileProperties` 失败时可能仍显示默认皮肤；依赖 Mojang 会话可用性。
+3. **乘客列表手写**：依赖 Yarn 字段名 **`passengerList`**；跨版本迁移需核对映射。
+4. **实体类型**：`spawn` 未校验实体是否适合路径（如碰撞体积）；扩展可做类型白名单或预检。
+5. **性能**：极长线与实体数量大时，`SmoothRoutePath` 构建与 `closestS` 成本上升；可按世界分区或降低采样精度优化。
+
+---
+
+## 16. 构建与本地运行
+
+```bash
+./gradlew build          # 编译、打包 remap Jar
+./gradlew runClient      # 客户端开发环境
+./gradlew runServer      # 服务端开发环境（若已配置）
+```
+
+产物通常在 **`build/libs/`**。模组元数据与版本来自 Gradle **`processResources`** 对 **`fabric.mod.json`** 的变量替换。
+
+---
+
+## 附录 A：关键类文件索引
+
+| 主题 | 路径 |
+|------|------|
+| 主初始化 | `src/main/java/com/dahuzhou/scripteddriver/ScriptedDriver.java` |
+| 客户端初始化 | `src/main/java/com/dahuzhou/scripteddriver/client/ScriptedDriverClient.java` |
+| 指令 | `src/main/java/com/dahuzhou/scripteddriver/command/ScriptedDriverCommands.java` |
+| 驾驶 | `src/main/java/com/dahuzhou/scripteddriver/driver/DriverManager.java` |
+| 线路存储 | `src/main/java/com/dahuzhou/scripteddriver/world/RouteState.java` |
+| 平滑路径 | `src/main/java/com/dahuzhou/scripteddriver/path/SmoothRoutePath.java` |
+| 假人与排序 | `entity/RideSkinPassengerEntity.java`、`RideSkinPassengerOrdering.java`、`ModEntities.java` |
+| 网络 | `network/*Packets.java`、`*Sender.java`、`RoutePreviewWatchers.java` |
+| Mixin | `src/main/java/com/dahuzhou/scripteddriver/mixin/*.java` |
+| 资源 | `src/main/resources/fabric.mod.json`、`scripteddriver.mixins.json` |
+
+---
+
+*文档版本与仓库代码同步；若行为与本文不符，以当前分支源码为准。*

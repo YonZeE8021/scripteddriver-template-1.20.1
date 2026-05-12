@@ -11,6 +11,7 @@ import com.dahuzhou.scripteddriver.network.RoutePreviewWatchers;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.entity.Entity;
@@ -44,6 +45,7 @@ public class ScriptedDriver implements ModInitializer {
 		ServerLifecycleEvents.SERVER_STARTED.register(ScriptedDriver::onServerStarted);
 		ServerEntityEvents.ENTITY_LOAD.register(ScriptedDriver::onEntityLoad);
 		UseEntityCallback.EVENT.register(ScriptedDriver::onUseScriptedDriverFakePlayer);
+		AttackEntityCallback.EVENT.register(ScriptedDriver::onAttackScriptedDriverFakePlayer);
 		LOGGER.info("ScriptedDriver loaded");
 	}
 
@@ -52,6 +54,21 @@ public class ScriptedDriver implements ModInitializer {
 		if (world.isClient() || !(world instanceof ServerWorld sw) || hand != Hand.MAIN_HAND) {
 			return ActionResult.PASS;
 		}
+		return tryStartDriverViaFakePlayer(player, sw, entity);
+	}
+
+	private static ActionResult onAttackScriptedDriverFakePlayer(PlayerEntity player, World world,
+			Hand hand, Entity entity, EntityHitResult hitResult) {
+		if (world.isClient() || !(world instanceof ServerWorld sw) || hand != Hand.MAIN_HAND) {
+			return ActionResult.PASS;
+		}
+		return tryStartDriverViaFakePlayer(player, sw, entity);
+	}
+
+	/**
+	 * Starts scripted motion when a real player uses or attacks a {@link ScriptedDriverFakePlayer} for this session.
+	 */
+	private static ActionResult tryStartDriverViaFakePlayer(PlayerEntity player, ServerWorld sw, Entity entity) {
 		if (!(entity instanceof ScriptedDriverFakePlayer)) {
 			return ActionResult.PASS;
 		}

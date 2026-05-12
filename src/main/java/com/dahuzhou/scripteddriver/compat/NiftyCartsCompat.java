@@ -89,6 +89,9 @@ public final class NiftyCartsCompat {
 			throw new IllegalStateException("Nifty Carts API unavailable");
 		}
 		Object wood = methodWoodGetFromId.invoke(null, woodId.toLowerCase(Locale.ROOT));
+		if (wood == null) {
+			throw new IllegalStateException("NiftyCartsWoodType.getFromId returned null for: " + woodId);
+		}
 		methodSetWoodType.invoke(cart, wood);
 	}
 

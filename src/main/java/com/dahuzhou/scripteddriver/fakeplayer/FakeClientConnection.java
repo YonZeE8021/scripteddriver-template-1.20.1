@@ -1,29 +1,20 @@
 package com.dahuzhou.scripteddriver.fakeplayer;
 
+import com.dahuzhou.scripteddriver.mixin.ClientConnectionChannelAccessor;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.network.ClientConnection;
 import net.minecraft.network.NetworkSide;
 import org.jetbrains.annotations.Nullable;
 
-import java.lang.reflect.Field;
-
 /**
  * Minimal in-memory connection so {@link net.minecraft.server.PlayerManager} can accept a fake {@link net.minecraft.server.network.ServerPlayerEntity}.
+ * <p>
+ * The Netty channel is assigned via {@link ClientConnectionChannelAccessor} so field names match the active mappings (development Yarn vs. production intermediary).
  */
 public final class FakeClientConnection extends ClientConnection {
 	public FakeClientConnection() {
 		super(NetworkSide.SERVERBOUND);
-		setEmbeddedChannel();
-	}
-
-	private void setEmbeddedChannel() {
-		try {
-			Field ch = ClientConnection.class.getDeclaredField("channel");
-			ch.setAccessible(true);
-			ch.set(this, new EmbeddedChannel());
-		} catch (ReflectiveOperationException e) {
-			throw new RuntimeException("ScriptedDriver: could not init fake connection channel", e);
-		}
+		((ClientConnectionChannelAccessor) (Object) this).scripteddriver$setChannel(new EmbeddedChannel());
 	}
 
 	public void setReadOnly() {

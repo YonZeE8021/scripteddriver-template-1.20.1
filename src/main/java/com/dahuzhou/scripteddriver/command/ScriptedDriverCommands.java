@@ -1,5 +1,6 @@
 package com.dahuzhou.scripteddriver.command;
 
+import com.dahuzhou.scripteddriver.ScriptedDriver;
 import com.dahuzhou.scripteddriver.ScriptedDriverRuntime;
 import com.dahuzhou.scripteddriver.compat.NiftyCartsCompat;
 import com.dahuzhou.scripteddriver.driver.DriverManager;
@@ -61,6 +62,10 @@ public final class ScriptedDriverCommands {
 			Text.literal("无法生成实体"));
 	private static final SimpleCommandExceptionType NOT_RIDEABLE = new SimpleCommandExceptionType(
 			Text.literal("无法在该载具上挂载假玩家（实体不可被乘坐、拒绝乘客或已满座等）"));
+	private static final SimpleCommandExceptionType FAKE_PLAYER_CONNECT_FAILED = new SimpleCommandExceptionType(
+			Text.literal("假玩家接入失败（常见于其它模组在玩家加入时抛错）。完整堆栈已写入服务端日志，请搜索 scripteddriver 或 Exception"));
+	private static final SimpleCommandExceptionType NIFTY_WOOD_APPLY_FAILED = new SimpleCommandExceptionType(
+			Text.literal("车厢木种无法应用（Nifty 版本或 API 不匹配）。详情请查服务端日志"));
 	private static final SimpleCommandExceptionType INDEX_OUT_OF_RANGE = new SimpleCommandExceptionType(
 			Text.literal("路径点序号超出范围（须为有效正整数）"));
 	private static final SimpleCommandExceptionType ROUTE_NAME_EXISTS = new SimpleCommandExceptionType(
@@ -101,7 +106,12 @@ public final class ScriptedDriverCommands {
 
 	private static GameProfile buildFakePassengerProfile(UUID skinSourceUuid, MinecraftServer server) {
 		GameProfile lookup = new GameProfile(skinSourceUuid, "_");
-		server.getSessionService().fillProfileProperties(lookup, false);
+		try {
+			server.getSessionService().fillProfileProperties(lookup, false);
+		} catch (RuntimeException e) {
+			ScriptedDriver.LOGGER.warn("fillProfileProperties failed for skin source UUID {}, spawning fake player without copied textures",
+					skinSourceUuid, e);
+		}
 		GameProfile result = new GameProfile(UUID.randomUUID(), FAKE_PASSENGER_PROFILE_NAME);
 		for (Property p : lookup.getProperties().get("textures")) {
 			result.getProperties().put("textures", p);
@@ -626,11 +636,22 @@ public final class ScriptedDriverCommands {
 				entity.discard();
 				throw SPAWN_FAILED.create();
 			}
-			GameProfile passengerProfile = buildFakePassengerProfile(skinPlayerUuid, server);
-			fakePlayer = ScriptedDriverFakePlayer.joinWorldAndMount(world, entity, passengerProfile);
-			if (fakePlayer == null) {
-				entity.discard();
-				throw NOT_RIDEABLE.create();
+			try {
+				GameProfile passengerProfile = buildFakePassengerProfile(skinPlayerUuid, server);
+				fakePlayer = ScriptedDriverFakePlayer.joinWorldAndMount(world, entity, passengerProfile);
+				if (fakePlayer == null) {
+					entity.discard();
+					throw NOT_RIDEABLE.create();
+				}
+			} catch (CommandSyntaxException e) {
+				throw e;
+			} catch (Throwable t) {
+				if (!entity.isRemoved()) {
+					entity.discard();
+				}
+				ScriptedDriver.LOGGER.error("spawn: fake player setup failed (route={}, pullerType={}, skinSourceUuid={})",
+						routeName, entityId, skinPlayerUuid, t);
+				throw FAKE_PLAYER_CONNECT_FAILED.create();
 			}
 		}
 		// 不用 setAiDisabled：会使 canMoveVoluntarily 为 false，原版 tickMovement 会削弱/打乱脚本速度。
@@ -668,16 +689,18 @@ public final class ScriptedDriverCommands {
 			if (woodId != null) {
 				try {
 					NiftyCartsCompat.applyWoodType(cartEntity, woodId);
-				} catch (ReflectiveOperationException e) {
+				} catch (Exception e) {
+					ScriptedDriver.LOGGER.error("spawn: Nifty applyWoodType failed (route={}, woodId={})", routeName, woodId, e);
 					cartEntity.discard();
 					entity.discard();
-					throw NIFTY_ATTACH_FAILED.create();
+					throw NIFTY_WOOD_APPLY_FAILED.create();
 				}
 			}
 			NiftyCartsCompat.preparePullerIfNeeded(entity);
 			try {
 				NiftyCartsCompat.ensurePulling(cartEntity, entity);
-			} catch (ReflectiveOperationException e) {
+			} catch (Exception e) {
+				ScriptedDriver.LOGGER.error("spawn: Nifty ensurePulling failed (route={})", routeName, e);
 				cartEntity.discard();
 				entity.discard();
 				throw NIFTY_ATTACH_FAILED.create();

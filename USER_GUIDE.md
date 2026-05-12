@@ -98,6 +98,12 @@
    - `<wood>`：木种单词，如 `oak`、`birch`、`dark_oak`；省略时车厢为默认木种（游戏反馈中为 oak）。  
    若未装 `niftycarts` 或实体不是可牵引车厢、挂接失败等，会抛出对应中文错误提示。
 
+**实体 ID 示例**：车厢请使用注册表中的实体类型 ID，例如 `niftycarts:animal_cart`（不是物品 ID `niftycarts:oak_animal_cart`）。牵引体一般为 `minecraft:horse` 等。
+
+**Nifty `pullEntities` 白名单**：若在 Nifty Carts 配置里为某类车厢设置了 **非空的** `pullEntities` 列表，则只有列表中的实体类型可以拉车（格式与注册表一致，如 `minecraft:horse`）。列表为空时沿用模组默认规则。若马无法挂接车厢，请检查该项是否包含你使用的牵引实体 ID。
+
+**排查「假玩家接入失败」**：若聊天提示该错误，说明在假玩家加入世界时发生了异常；请打开服务端或单人存档的 `logs/latest.log`，搜索 `scripteddriver` 或同一时刻的 `ERROR` 堆栈，通常可定位到与其它模组在「玩家连接」事件中的冲突。
+
 ### 5.2 生成行为摘要
 
 - 线路须 **已存在且至少 1 个点**。

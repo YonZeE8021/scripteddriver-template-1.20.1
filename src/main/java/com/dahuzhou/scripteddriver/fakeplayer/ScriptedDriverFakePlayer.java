@@ -63,19 +63,28 @@ public final class ScriptedDriverFakePlayer extends ServerPlayerEntity {
 		MinecraftServer server = world.getServer();
 		ScriptedDriverFakePlayer player = create(server, world, profile);
 		FakeClientConnection connection = new FakeClientConnection();
-		server.getPlayerManager().onPlayerConnect(connection, player);
-		player.teleport(world, vehicle.getX(), vehicle.getY(), vehicle.getZ(), vehicle.getYaw(), vehicle.getPitch());
-		player.changeGameMode(GameMode.CREATIVE);
-		player.getAbilities().flying = false;
-		player.sendAbilitiesUpdate();
-		player.setInvulnerable(true);
-		player.setSilent(true);
-		player.setCustomNameVisible(false);
-		if (!player.startRiding(vehicle, true)) {
-			ScriptedDriver.LOGGER.warn("Fake player failed to mount vehicle {}", vehicle.getUuid());
-			server.getPlayerManager().remove(player);
-			return null;
+		try {
+			server.getPlayerManager().onPlayerConnect(connection, player);
+			player.teleport(world, vehicle.getX(), vehicle.getY(), vehicle.getZ(), vehicle.getYaw(), vehicle.getPitch());
+			player.changeGameMode(GameMode.CREATIVE);
+			player.getAbilities().flying = false;
+			player.sendAbilitiesUpdate();
+			player.setInvulnerable(true);
+			player.setSilent(true);
+			player.setCustomNameVisible(false);
+			if (!player.startRiding(vehicle, true)) {
+				ScriptedDriver.LOGGER.warn("Fake player failed to mount vehicle {}", vehicle.getUuid());
+				server.getPlayerManager().remove(player);
+				return null;
+			}
+			return player;
+		} catch (Throwable t) {
+			try {
+				server.getPlayerManager().remove(player);
+			} catch (Throwable removeErr) {
+				t.addSuppressed(removeErr);
+			}
+			throw t;
 		}
-		return player;
 	}
 }
